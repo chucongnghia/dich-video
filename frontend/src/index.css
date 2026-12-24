@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 400; font-display: swap; src: url("/fonts/BeVietnamPro-Regular.ttf"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 500; font-display: swap; src: url("/fonts/BeVietnamPro-Medium.ttf"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 600; font-display: swap; src: url("/fonts/BeVietnamPro-SemiBold.ttf"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 700; font-display: swap; src: url("/fonts/BeVietnamPro-Bold.ttf"); }
+
+@theme {
+  --font-sans: "Be Vietnam Pro", "Noto Sans CJK SC", system-ui, sans-serif;
+  --color-ink-950: #100f0e;
+  --color-ink-900: #181715;
+  --color-ink-850: #1f1d1b;
+  --color-ink-800: #282623;
+  --color-ink-700: #38352f;
+  --color-ink-600: #4d4942;
+  --color-paper: #f4f1ea;
+  --color-mute: #a8a297;
+  --color-brand: #f4592f;
+  --color-brand-hi: #ff7450;
+  --color-logo: #f7b733;
+  --color-sub: #4cc3f0;
+  --color-ok: #5fcf8f;
+}
+
+@layer base {
+  body { @apply min-h-dvh bg-ink-950 text-paper antialiased; }
+  button:not(:disabled), select, summary { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-brand-hi); outline-offset: 2px; }
+  * { scrollbar-width: thin; scrollbar-color: var(--color-ink-600) transparent; }
+}
+
+@utility btn { @apply inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold whitespace-nowrap transition disabled:opacity-45 disabled:pointer-events-none; }
+@utility btn-main { @apply bg-brand text-ink-950 hover:bg-brand-hi; }
+@utility btn-soft { @apply bg-ink-800 text-paper hover:bg-ink-700; }
+@utility btn-ghost { @apply text-mute hover:bg-ink-800 hover:text-paper; }
+@utility icon-btn { @apply inline-grid size-8 place-items-center rounded-md text-mute transition hover:bg-ink-700 hover:text-paper disabled:opacity-35 disabled:pointer-events-none; }
+@utility field { @apply w-full rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 text-sm text-paper placeholder:text-ink-600 focus:border-brand focus:outline-none; }
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

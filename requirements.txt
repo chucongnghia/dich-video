@@ -1,0 +1,16 @@
+anthropic==2.25.0
+fastapi==0.168.4
+faster-whisper==1.2.1
+httpx==0.29.0
+numpy==2.5.5
+nvidia-cublas-cu12==12.9.3.13
+nvidia-cudnn-cu12==9.29.0.40
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+openvino==2026.5.1
+pytest==9.2.0
+rapidocr==3.10.1
+sea-g2p==0.13.0
+uvicorn==0.58.0
+yt-dlp[default]>=2026.12.12
+curl_cffi
