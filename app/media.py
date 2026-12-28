@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import signal
@@ -14,7 +15,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
+
 BROWSER_VIDEO = {"h264"}
+# Đưa mọi loại tiếng về hai kênh. Để ffmpeg tự đổi thì tiếng một kênh bị nhỏ đi 3 dB.
+STEREO = "pan=stereo|" + "|".join(f"F{s}<F{s}+.7*FC+.7*B{s}+.7*S{s}+.7*BC" for s in "LR")
 # App tắt đột ngột thì tiến trình con phải tắt theo, không thì lúc mở lại sẽ có hai ffmpeg cùng ghi một file.
 GUARD = ["setpriv", "--pdeathsig", "KILL"] if shutil.which("setpriv") else []
 
@@ -41,6 +46,17 @@ class Stop:
         while not self.is_set() and (left := end - time.monotonic()) > 0:
             self.own.wait(min(.2, left))
         return self.is_set()
+
+
+class Limit(Stop):
+    """Như việc đang chạy, nhưng quá sec giây thì tự dừng."""
+
+    def __init__(self, parent: "threading.Event | Stop | None", sec: float):
+        super().__init__(parent)
+        self.end = time.monotonic() + sec
+
+    def is_set(self) -> bool:
+        return super().is_set() or time.monotonic() > self.end
 
 
 def together(tasks: list[Callable[[Stop], object]], cancel: "threading.Event | Stop | None" = None) -> list:
@@ -92,6 +108,19 @@ def probe(path: Path) -> dict:
     return {"duration": round(dur, 3), "width": w, "height": h, "scale": (w, h) != stored, "fps": round(fps, 3),
             "vcodec": v.get("codec_name", ""), "acodec": (a or {}).get("codec_name", ""), "has_audio": bool(a),
             "pix_fmt": v.get("pix_fmt", ""), "size": int(d.get("format", {}).get("size") or 0)}
+
+
+def space(path: Path) -> str:
+    """Chuẩn màu ghi trong file, theo tên của ffmpeg; không ghi thì là "unknown"."""
+    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_space", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True, timeout=60)
+    name = p.stdout.strip().strip(",")
+    return name if name not in ("", "reserved") else "unknown"
+
+
+def matrix(path: Path, width: int, height: int) -> str:
+    """Chuẩn màu của video theo cách gọi của bộ lọc scale. File không ghi thì đoán như trình phát: video nhỏ là bt601."""
+    return "auto" if space(path) != "unknown" else "bt709" if min(width, height) >= 720 else "bt601"
 
 
 def run(cmd: list[str], on_line: Callable[[str], None] | None = None, cancel: threading.Event | None = None,
@@ -167,6 +196,33 @@ def needs_proxy(info: dict, source: str) -> bool:
     """Trình duyệt không chắc phát được HEVC, MKV, 10-bit..., nên cần bản xem trước riêng."""
     return not (info["vcodec"] in BROWSER_VIDEO and info["pix_fmt"] in ("yuv420p", "yuvj420p")
                 and Path(source).suffix in (".mp4", ".m4v", ".mov") and info["acodec"] in ("", "aac", "mp3"))
+
+
+def bars(path: Path, info: dict) -> tuple[float, float]:
+    """Hai dải đen có sẵn ở trên và dưới hình (phim màn ảnh rộng, hoặc chỉ là vài hàng điểm ảnh đen ở mép) cao bao nhiêu % chiều cao video."""
+    w, h, n = 40, info["height"], 12
+
+    def grab(t: float) -> np.ndarray | None:
+        try:  # video chỉ có một khung chính thì phải giải mã từ đầu, có thể rất lâu
+            p = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.2f}", "-i", str(path), "-frames:v", "1", "-vf", f"scale={w}:{h}:flags=area,format=gray",
+                                "-f", "rawvideo", "-"], capture_output=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            return None
+        return np.frombuffer(p.stdout, np.uint8).reshape(h, w) if len(p.stdout) == w * h else None
+
+    with ThreadPoolExecutor(4) as ex:
+        shots = [s for s in ex.map(grab, np.linspace(.06, .94, n) * info["duration"]) if s is not None and s.max() > 40]  # bỏ cảnh tối đen
+    if len(shots) < n / 3:
+        return 0., 0.
+    pix = np.stack(shots)
+    # Phụ đề và logo hay nằm ngay trong dải đen, nên hàng thuộc dải đen không cần đen hết. Có phụ đề thì hai mép vẫn đen kịt trong mọi cảnh,
+    # có logo ở mép thì vẫn hơn nửa hàng không sáng lên lần nào. Hàng thuộc hình thì gần như cột nào cũng có lúc sáng.
+    edge = (pix[:, :, [0, 1, 2, -3, -2, -1]] <= 6).all(axis=(0, 2))
+    row = (edge | ((pix <= 16).all(axis=0).mean(axis=1) >= .5)) & ((pix <= 16).mean(axis=2) >= .3).all(axis=0)
+    top, low = (int(np.argmin(r)) if not r.all() else h for r in (row, row[::-1]))
+    # Mép dải thường nhòe nên cắt lố thêm một ít. Quá nửa hình thì không phải dải đen.
+    top, low = (math.ceil((v + 1 + v * .01) / h * 1000) / 10 if v else 0. for v in (top, low))
+    return (top, low) if top + low <= 60 else (0., 0.)
 
 
 def make_wav(src: Path, dst: Path, cancel=None) -> None:

@@ -33,7 +33,7 @@ def test_cuts_and_shift():
 
 def test_subtitle_formats():
     assert render.srt([seg(1, 1.9996, 3661.5)]) == "1\n00:00:02,000 --> 01:01:01,500\nXin chào\n\n"
-    p = {"segments": [seg(1, 0, 1, vi="a{\\b1}b\nc")], "style": db.DEFAULT_STYLE, "voice": config.DEFAULT_VOICE, "info": {"width": 1080, "height": 1920}}
+    p = {"segments": [seg(1, 0, 1, vi="a{\\b1}b\nc")], "style": db.DEFAULT_STYLE, "voice": config.DEFAULT_VOICE, "canvas": config.DEFAULT_CANVAS, "info": {"width": 1080, "height": 1920}}
     a = render.ass(p)
     line = a.strip().splitlines()[-1]
     assert "\\N" in line and "{\\b1}" not in line and "\\{" in line
@@ -177,7 +177,7 @@ def add(pid):
 
 
 def test_steps_run_one_after_another(steps):
-    steps("analyze", then=("translate", {"auto": True}))
+    steps("analyze", then=("translate", {"auto": True}), wait=.5)  # đủ lâu để lần bấm thứ hai tới lúc còn đang chạy
     steps("translate", then=("render", {}))
     steps("render")
     a = add("a")

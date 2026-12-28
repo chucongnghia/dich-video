@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Check, Loader2, Square, TriangleAlert, X } from "lucide-react";
+import { Check, Loader2, Pause, Play, Square, Trash2, TriangleAlert, X } from "lucide-react";
 import { clock, remain, unclock } from "./api";
 
 const Toast = createContext(() => {});
@@ -67,6 +67,20 @@ export function Switch({ checked, onChange, label, disabled }) {
     </button>
   );
 }
+
+export const Slider = ({ label, show, hint, onChange, ...range }) => (
+  <label className="block text-sm"><span className="mb-1.5 flex justify-between font-medium">{label}<span className="text-mute tabular-nums">{show}</span></span>
+    <input type="range" className="w-full accent-brand" {...range} onChange={(e) => onChange(+e.target.value)} />{hint && <span className="mt-1 block text-xs text-mute">{hint}</span>}</label>
+);
+
+/** Một ô chọn có nút nghe thử: giọng đọc hoặc bản nhạc. what: đọc lên cho người dùng trình đọc màn hình. */
+export const Choice = ({ on, name, note, what, heard, onListen, onPick, onRemove }) => (
+  <div className={`flex min-w-0 items-center gap-1 rounded-xl p-1.5 ring-1 transition ${on ? "bg-ink-800 ring-brand" : "bg-ink-850 ring-ink-800 hover:ring-ink-600"}`}>
+    {onListen && <button className="icon-btn shrink-0" aria-label={heard ? "Dừng nghe thử" : `Nghe thử ${what}`} title="Nghe thử" onClick={onListen}>{heard ? <Pause className="size-4 fill-current" /> : <Play className="size-4 fill-current" />}</button>}
+    <button role="radio" aria-checked={on} title={name} className="min-w-0 flex-1 rounded-md px-1 py-1 text-left" onClick={onPick}><span className="block truncate text-sm font-medium">{name}</span><span className="block truncate text-xs text-mute first-letter:uppercase">{note}</span></button>
+    {onRemove && <button className="icon-btn size-7 shrink-0" aria-label={`Xóa ${what}`} title="Xóa" onClick={onRemove}><Trash2 className="size-3.5" /></button>}
+  </div>
+);
 
 /** Ô nhập mốc thời gian: chỉ áp dụng khi rời ô hoặc nhấn Enter. */
 export function TimeInput({ value, onCommit, label, disabled }) {

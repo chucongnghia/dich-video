@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Film, KeyRound, Link, Trash2, Upload } from "lucide-react";
 import { api, bytes, clock, isBusy, remain, upload } from "./api";
 import { Bar, Spin, Switch, useToast } from "./ui";
+import { ORIGIN } from "./Voice";
 
 const state = (p) => {
   if (p.status === "running") return [[`${Math.round(p.progress * 100)}%`, p.stage === "render" ? "đang xuất video" : p.message, remain(p)].filter(Boolean).join(", "), "text-brand-hi"];
@@ -30,7 +31,7 @@ export default function Home({ settings, onSettings, openSettings }) {
   };
 
   const save = async (o) => { try { onSettings(await api.put("/api/settings", o)); } catch (e) { toast(e.message); } };
-  const voice = (o) => save({ voice: { ...settings.voice, ...o } });
+  const voice = (o) => save({ voice: { ...settings.voice, ...o } }), music = (o) => save({ music: { ...settings.music, ...o } }), canvas = (o) => save({ canvas: { ...settings.canvas, ...o } });
 
   const load = () => api.get("/api/projects").then(setList, (e) => toast(e.message));
   useEffect(() => { load(); const t = setInterval(() => { if (!document.hidden) api.get("/api/projects").then(setList, () => {}); }, 2000); return () => clearInterval(t); }, []);
@@ -73,8 +74,11 @@ export default function Home({ settings, onSettings, openSettings }) {
         <p className="mt-3 text-sm text-mute">Dán được nhiều link hoặc nguyên đoạn chia sẻ. Hoặc kéo thả video vào đây. Nhận MP4, MOV, MKV, WEBM, AVI, FLV, TS.</p>
         {settings && <div className="mx-auto mt-5 w-fit space-y-3 text-left text-sm">
           <div className="flex min-h-9 flex-wrap items-center gap-3"><label className="flex cursor-pointer items-center gap-3"><Switch label="Đọc thuyết minh tiếng Việt" checked={settings.voice.on} onChange={(on) => voice({ on })} /> Đọc thuyết minh tiếng Việt</label>
-            {settings.voice.on && <select aria-label="Giọng đọc" className="field h-9 w-auto py-0" value={settings.voice.name} onChange={(e) => voice({ name: e.target.value })}>{[["Người lớn", false], ["Trẻ con, hồn nhiên", true]].map(([group, kid]) => <optgroup key={group} label={group}>{settings.voices.filter((v) => !!v.kid === kid).map((v) => <option key={v.id} value={v.id}>{v.name} ({v.sex})</option>)}</optgroup>)}</select>}</div>
-          <label className="flex cursor-pointer items-center gap-3"><Switch label="Dịch xong thì xuất video luôn" checked={settings.auto_render} onChange={(v) => save({ auto_render: v })} /> Dịch xong thì xuất video luôn, không cần duyệt</label>
+            {settings.voice.on && <select aria-label="Giọng đọc" className="field h-9 w-auto py-0" value={settings.voice.name} onChange={(e) => voice({ name: e.target.value })}>{settings.voices.filter((v) => v.id !== ORIGIN || settings.eleven?.has_key || settings.voice.name === ORIGIN).map((v) => <option key={v.id} value={v.id}>{v.name} ({v.sex})</option>)}</select>}</div>
+          {settings.tunes && <div className="flex min-h-9 flex-wrap items-center gap-3"><label className="flex cursor-pointer items-center gap-3"><Switch label="Thêm nhạc nền" checked={settings.music.on} onChange={(on) => music({ on })} /> Thêm nhạc nền</label>
+            {settings.music.on && <select aria-label="Nhạc nền" className="field h-9 w-auto max-w-60 py-0" value={settings.music.track} onChange={(e) => music({ track: e.target.value })}>{settings.tunes.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.note})</option>)}</select>}</div>}
+          {settings.canvas && <label className="flex min-h-9 cursor-pointer items-center gap-3"><Switch label="Đặt vào khung dọc TikTok có tiêu đề" checked={settings.canvas.on} onChange={(on) => canvas({ on })} /> Đặt vào khung dọc TikTok, AI viết tiêu đề phía trên hình</label>}
+          <label className="flex min-h-9 cursor-pointer items-center gap-3"><Switch label="Dịch xong thì xuất video luôn" checked={settings.auto_render} onChange={(v) => save({ auto_render: v })} /> Dịch xong thì xuất video luôn, không cần duyệt</label>
         </div>}
         {settings && !settings.ready && <p className="mx-auto mt-4 max-w-md rounded-lg bg-logo/10 px-3 py-2 text-sm text-logo">Chưa có LLM để dịch: hãy đăng nhập gói Claude hoặc nhập API key. App vẫn nhận diện được phụ đề và logo.</p>}
         <input ref={input} type="file" accept="video/*,.mkv,.flv,.ts" multiple hidden onChange={(e) => { send([...e.target.files]); e.target.value = ""; }} />

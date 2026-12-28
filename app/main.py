@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -13,15 +14,15 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import claude_code, config, db, fetch, jobs, llm, media, render, voice
+from . import canvas, claude_code, config, db, eleven, fetch, jobs, llm, media, music, render, title, voice
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -56,7 +57,29 @@ async def same_origin(request: Request, call_next):
 
 Time = Annotated[float, Field(ge=0, le=1e6, allow_inf_nan=False)]
 Frac = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+Percent = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
 Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
+Near = Annotated[float, Field(ge=-4, le=5, allow_inf_nan=False)]  # phần của hình, có khi đang ở ngoài mép
+Box = tuple[Near, Near, Near, Near]
+Way = list[tuple[Time, Near, Near]]
+
+
+class Spot(BaseModel):
+    """Chỗ đứng trên hình của một câu (app/spots.py). at, size: người dùng tự kéo đi, tự phóng to thu nhỏ."""
+    role: Literal["talk", "tale", "name", "title"]
+    who: str = Field("", max_length=100)
+    box: Box
+    room: Box
+    cell: float = Field(gt=0, le=1)
+    fill: Color
+    edge: Color | None = None
+    bord: Frac = .1
+    plate: Box | None = None
+    cover: list[tuple[Near, Near, Way]] = Field([], max_length=500)
+    path: Way | None = None
+    most: int = Field(80, ge=1, le=10000)
+    at: tuple[Near, Near] | None = None
+    size: float | None = Field(None, ge=.2, le=5)
 
 
 class Segment(BaseModel):
@@ -67,6 +90,7 @@ class Segment(BaseModel):
     vi: str = Field("", max_length=2000)
     src: Literal["ocr", "asr", "manual"] = "manual"
     mute: bool = False  # thuyết minh bỏ qua câu này
+    spot: Spot | None = None  # chữ này đứng ở đâu trên hình; không có thì là phụ đề thường
 
     @model_validator(mode="after")
     def order(self):
@@ -86,9 +110,10 @@ class Region(BaseModel):
     mode: Literal["blur", "box", "delogo"] = "blur"
     enabled: bool = True
     dark: bool = False  # chữ tối trên nền sáng
-    span: Literal["fit", "ranges", "all"] = "all"  # ôm từng câu | cả khung trong các khoảng thời gian | suốt video
+    span: Literal["fit", "ranges", "all", "path"] = "all"  # ôm từng câu | cả khung trong các khoảng thời gian | suốt video | đi theo logo trôi
     ranges: list[tuple[Time, Time]] | None = Field(None, max_length=20000)
     fit: list[tuple[Time, Time, Frac, Frac, Frac, Frac, bool]] | None = Field(None, max_length=20000)
+    path: list[Way] | None = Field(None, max_length=2000)
 
 
 class Style(BaseModel):
@@ -99,6 +124,7 @@ class Style(BaseModel):
     bold: bool
     box: bool
     y: float = Field(ge=5, le=100)
+    own: bool = True
 
 
 class Voice(BaseModel):
@@ -117,6 +143,40 @@ class Voice(BaseModel):
         return v
 
 
+class Music(BaseModel):
+    on: bool
+    track: str = Field(max_length=40)
+    volume: Frac
+    source: Frac
+
+    @model_validator(mode="after")
+    def known(self):
+        if self.on and not config.tune(self.track):
+            raise ValueError("Không có bản nhạc này")
+        return self
+
+
+class Title(BaseModel):
+    text: str = Field("", max_length=300)
+    font: Literal["montserrat", "anton", "baloo", "bangers"]
+    size: float = Field(ge=3, le=16)
+    color: Color
+    accent: Color
+    edge: Color
+    box: Literal["none", "hug", "band"]
+
+
+class Canvas(Title):
+    on: bool
+    pos: Percent
+    back: str = Field(pattern=r"^(blur|#[0-9a-fA-F]{6})$")
+    zoom: float = Field(ge=50, le=250)
+    y: Percent | None = None
+    cut_top: float = Field(ge=0, le=45)
+    cut_bottom: float = Field(ge=0, le=45)
+    subs: Literal["in", "below"]
+
+
 class Ctx(BaseModel):
     summary: str = Field("", max_length=5000)
     glossary: str = Field("", max_length=20000)
@@ -127,13 +187,16 @@ class Patch(BaseModel):
     segments: list[Segment] | None = Field(None, max_length=20000)
     regions: list[Region] | None = Field(None, max_length=60)
     cuts: list[tuple[Time, Time]] | None = Field(None, max_length=200)
+    rate: float | None = Field(None, ge=.5, le=2)
     style: Style | None = None
     voice: Voice | None = None
+    music: Music | None = None
+    canvas: Canvas | None = None
     context: Ctx | None = None
 
 
 class AnalyzeIn(BaseModel):
-    source: Literal["auto", "ocr", "asr"] = "auto"
+    source: Literal["auto", "all", "ocr", "asr"] = "auto"  # tự chọn | mọi chữ trên hình | chỉ dải phụ đề | chỉ lời nói
 
 
 class TranslateIn(BaseModel):
@@ -150,10 +213,16 @@ class SettingsIn(BaseModel):
     auto_render: bool | None = None
     style: Style | None = None
     voice: Voice | None = None
+    music: Music | None = None
+    canvas: Canvas | None = None
     api_key: str | None = Field(None, max_length=500)
     model: str | None = Field(None, max_length=200)
     base_url: str | None = Field(None, max_length=500)
     clear_key: bool = False
+
+
+class KeyIn(BaseModel):
+    key: str = Field("", max_length=500)
 
 
 # ---------- tiện ích ----------
@@ -210,23 +279,26 @@ def projects():
     return [{**view(p), "size": disk(jobs.folder(p["id"]))} for p in db.list_all()]
 
 
+async def receive(request: Request, dst: Path) -> None:
+    """Ghi thẳng nội dung gửi lên ra file, không giữ trong RAM."""
+    if int(request.headers.get("content-length") or 0) > shutil.disk_usage(config.DATA).free * .6:
+        raise HTTPException(507, "Ổ đĩa không đủ chỗ cho file này")
+    with dst.open("wb") as f:
+        async for chunk in request.stream():
+            await run_in_threadpool(f.write, chunk)
+
+
 @app.post("/api/projects")
 async def upload(request: Request, name: str):
     ext = Path(name).suffix.lower()
     if ext not in EXTS:
         raise HTTPException(415, "Chỉ nhận video: " + ", ".join(sorted(e[1:] for e in EXTS)))
-    size = int(request.headers.get("content-length") or 0)
-    free = shutil.disk_usage(config.DATA).free
-    if size > free * .6:
-        raise HTTPException(507, "Ổ đĩa không đủ chỗ cho video này")
     pid = db.new_id()
     d = jobs.folder(pid)
     d.mkdir(parents=True)
     src = d / f"source{ext}"
     try:
-        with src.open("wb") as f:
-            async for chunk in request.stream():
-                await run_in_threadpool(f.write, chunk)
+        await receive(request, src)
         info = await run_in_threadpool(media.probe, src)
         await run_in_threadpool(media.make_thumb, src, d / "thumb.jpg", info)
     except media.MediaError as e:
@@ -285,9 +357,12 @@ def edit(pid: str, body: Patch):
     if "regions" in ch:  # exclude_none bỏ mất ranges=None (= che suốt video)
         ch["regions"] = [r.model_dump() for r in body.regions]
     if "segments" in ch:
+        ch["segments"] = [s.model_dump(exclude=None if s.spot else {"spot"}) for s in body.segments]
         if len({s["id"] for s in ch["segments"]}) != len(ch["segments"]):
             raise HTTPException(422, "Trùng mã câu phụ đề")
         ch["segments"].sort(key=lambda s: (s["start"], s["end"]))
+    if "context" in ch:
+        ch["context"]["mine"] = True  # người dùng tự viết thì nhận diện lại cũng không bỏ đi
     if ch:
         db.update(pid, **ch)
     return {k: v for k, v in view(project(pid)).items() if k in ("stale", "voice_ready")}
@@ -364,7 +439,8 @@ def voice_plan(pid: str):
     """Giờ đọc từng câu và những khoảng tiếng gốc nhỏ lại, để phát thử trong trang sửa đúng như bản xuất."""
     project(pid, light=True)
     plan = voice.plan(jobs.folder(pid))
-    return {"lines": plan.get("lines", []), "lost": plan.get("lost", []), "quiet": render.quiet(plan.get("lines", [])), "fade": render.FADE}
+    return {"lines": plan.get("lines", []), "lost": plan.get("lost", []), "quiet": render.quiet(plan.get("lines", [])), "fade": render.FADE,
+            "rate": plan.get("rate", 1), "calm": plan.get("calm", 0), "level": render.voice_level(plan.get("level"))}
 
 
 @app.get("/api/projects/{pid}/voice.m4a")
@@ -380,7 +456,7 @@ def srt(pid: str, lang: Literal["vi", "zh"] = "vi"):
         raise HTTPException(404, "Video chưa tải về xong")
     cuts = render.clean_cuts(p["cuts"], p["info"]["duration"])
     from urllib.parse import quote
-    return PlainTextResponse(render.srt(render.shift_segments(p["segments"], cuts), lang), headers={
+    return PlainTextResponse(render.srt(render.shift_segments(p["segments"], cuts, p["rate"]), lang), headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(p['name'], safe='')}.{lang}.srt"})
 
 
@@ -398,13 +474,91 @@ def frame(pid: str, t: float = 0):
     return FileResponse(out, headers={"Cache-Control": "no-store"}, background=BackgroundTask(out.unlink, missing_ok=True))
 
 
+# ---------- khung dọc có tiêu đề ----------
+
+@app.get("/api/title.png")
+def title_image(c: Annotated[str, Query(max_length=4000)]):
+    """Ảnh tiêu đề để xem trong trang sửa, vẽ bằng đúng hàm dùng lúc xuất."""
+    try:
+        im = canvas.draw(Title.model_validate_json(c).model_dump())
+    except ValidationError:
+        raise HTTPException(422, "Tiêu đề không hợp lệ")
+    if im is None:
+        raise HTTPException(404, "Tiêu đề chưa có chữ")
+    return Response(canvas.png(im), media_type="image/png", headers={"Cache-Control": "private, max-age=60"})
+
+
+@app.post("/api/projects/{pid}/titles")
+def titles(pid: str):
+    p = project(pid)
+    if not config.llm_ready():
+        raise HTTPException(400, "Chưa có LLM để viết tiêu đề. Mở Cài đặt để đăng nhập gói Claude hoặc nhập API key.")
+    if not any(s["vi"].strip() for s in p["segments"]):
+        raise HTTPException(409, "Hãy dịch phụ đề trước để AI biết video nói về gì")
+    try:
+        return {"titles": title.suggest(p)}
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/projects/{pid}/bars")
+def bars(pid: str):
+    """Dải đen có sẵn trong video gốc, để bỏ đi khi đặt vào khung."""
+    p = project(pid)
+    if not p["source"]:
+        raise HTTPException(404, "Video chưa tải về xong")
+    top, low = media.bars(jobs.folder(pid) / p["source"], p["info"])
+    return {"cut_top": top, "cut_bottom": low}
+
+
+# ---------- nhạc nền ----------
+
+@app.get("/api/music/{tid}")
+def tune(tid: str):
+    f = config.tune(tid)
+    if not f:
+        raise HTTPException(404, "Không có bản nhạc này")
+    return FileResponse(f, media_type="audio/mp4")
+
+
+@app.post("/api/music")
+async def add_tune(request: Request, name: str):
+    """Nhận file nhạc, hoặc video để lấy phần tiếng."""
+    with tempfile.TemporaryDirectory(prefix="nhac-", dir=config.DATA) as tmp:
+        await receive(request, src := Path(tmp) / "source")
+        try:
+            return await run_in_threadpool(music.add, src, Path(name).stem)
+        except media.MediaError as e:
+            raise HTTPException(422, str(e)[:300])
+
+
+@app.post("/api/music/link")
+def link_tune(body: LinkIn):
+    try:
+        return music.add_link(body.text)
+    except media.MediaError as e:
+        raise HTTPException(422, str(e)[:400])
+
+
+@app.delete("/api/music/{tid}")
+def remove_tune(tid: str):
+    if tid in config.MUSIC or not config.tune(tid):
+        raise HTTPException(404, "Không có bản nhạc này")
+    if used := db.tune_users(tid):
+        raise HTTPException(409, f"Bản nhạc này đang dùng cho video “{used[0]}”" + (f" và {len(used) - 1} video khác" if len(used) > 1 else "") + ". Hãy đổi nhạc ở đó trước.")
+    if config.load()["music"].get("track") == tid:  # đang là nhạc mặc định cho video mới
+        config.update({"music": {}})
+    music.remove(tid)
+    return get_settings()
+
+
 # ---------- cài đặt ----------
 
 @app.get("/api/settings")
 def get_settings(refresh: bool = False):
     if refresh:
         claude_code.status(refresh=True)
-    return {**config.public(), "gpu": media.has_nvenc(), "cookie_sites": fetch.cookie_sites()}
+    return {**config.public(), "tunes": music.listing(), "gpu": media.has_nvenc(), "cookie_sites": fetch.cookie_sites()}
 
 
 @app.put("/api/settings")
@@ -414,6 +568,18 @@ def put_settings(body: SettingsIn):
     except ValueError as e:
         raise HTTPException(422, str(e))
     return get_settings()
+
+
+@app.put("/api/eleven")
+def put_eleven(body: KeyIn):
+    """Thử key ElevenLabs rồi mới lưu. Gửi key trống là xóa."""
+    key = body.key.strip()
+    try:
+        note = eleven.account(key) if key else ""
+    except eleven.ElevenError as e:
+        raise HTTPException(400, str(e))
+    config.update({"eleven_key": key})
+    return {**get_settings(), "note": note}
 
 
 @app.put("/api/cookies")

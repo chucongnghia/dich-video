@@ -1,3 +1,5 @@
+import { spoken } from "./lettering";
+
 async function call(method, url, body, opt = {}) {
   let r;
   try {
@@ -20,10 +22,10 @@ export const api = {
   del: (u) => call("DELETE", u),
 };
 
-export function upload(file, onProgress) {
+export function upload(file, onProgress, path = "/api/projects") {
   const x = new XMLHttpRequest();
   const done = new Promise((ok, fail) => {
-    x.open("POST", `/api/projects?name=${encodeURIComponent(file.name)}`);
+    x.open("POST", `${path}?name=${encodeURIComponent(file.name)}`);
     x.setRequestHeader("Content-Type", "application/octet-stream");
     x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     x.onload = () => {
@@ -31,7 +33,7 @@ export function upload(file, onProgress) {
       try { d = JSON.parse(x.responseText); } catch { /* máy chủ trả lỗi không phải JSON */ }
       x.status < 300 ? ok(d) : fail(new Error(d.detail || `Tải lên thất bại (${x.status})`));
     };
-    x.onerror = () => fail(new Error("Mất kết nối khi tải video lên"));
+    x.onerror = () => fail(new Error("Mất kết nối khi tải file lên"));
     x.onabort = () => fail(new Error("Đã hủy tải lên"));
     x.send(file);
   });
@@ -44,6 +46,7 @@ export const clock = (t, ms = false) => {
   const p = (v, k = 2) => String(v).padStart(k, "0");
   return (h ? `${h}:${p(m)}` : p(m)) + `:${p(s)}` + (ms ? `.${p(n % 1000, 3)}` : "");
 };
+export const times = (v) => `×${v.toFixed(2).replace(".", ",")}`;
 export const unclock = (s) => {
   const parts = s.trim().replace(",", ".").split(":").map(Number);
   if (!parts.length || parts.length > 3 || parts.some((v) => !Number.isFinite(v) || v < 0)) return null;
@@ -59,6 +62,19 @@ export const remain = (p) => {
 export const isBusy = (p) => p?.status === "queued" || p?.status === "running";
 export const nextId = (l) => l.reduce((m, x) => Math.max(m, x.id), 0) + 1;
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/** Nạp .srt vào video có chữ rải khắp hình: câu nào trùng giờ với câu cũ thì đứng đúng chỗ cũ; tiêu đề, bảng tên và khung che chữ gốc giữ nguyên. */
+export function keepSpots(old, list) {
+  if (!old.some((s) => s.spot)) return list;
+  const free = [...list], keep = [];
+  for (const s of old) {
+    const i = spoken(s) ? free.findIndex((x) => Math.abs(x.start - s.start) < 0.06) : -1;
+    if (i >= 0) { const [x] = free.splice(i, 1); keep.push({ ...s, end: x.end, zh: x.zh || s.zh, vi: x.vi }); }
+    else if (s.spot) keep.push(spoken(s) ? { ...s, vi: "" } : s);
+  }
+  const id = nextId(old);
+  return [...keep, ...free.map((x, i) => ({ ...x, id: id + i }))].sort((a, b) => a.start - b.start);
+}
 
 /** Đọc file .srt (UTF-8, UTF-16 hoặc GBK). Câu có chữ Hán là câu gốc, còn lại là câu dịch. */
 export async function readSrt(file, duration) {

@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Captions, ChevronDown, Crop, Download, Eye, KeyRound, Languages, MicVocal, Pause, Play, Redo2, RotateCcw, Scissors, SplitSquareHorizontal, TriangleAlert, Type, Undo2, Volume2, VolumeX } from "lucide-react";
-import { api, clamp, clock, nextId, readSrt } from "./api";
+import { ArrowLeft, Captions, ChevronDown, Crop, Download, Eye, Gauge, KeyRound, Languages, Maximize, MicVocal, Monitor, Music, PanelTop, Pause, Play, Redo2, RotateCcw, Scissors, Smartphone, SplitSquareHorizontal, TriangleAlert, Type, Undo2, Volume2, VolumeX } from "lucide-react";
+import { api, clamp, clock, keepSpots, nextId, readSrt, times } from "./api";
 import { JobBar, Modal, Spin, useToast } from "./ui";
 import { Stage, Timeline } from "./Stage";
 import { ContextPanel, CoverPanel, CutPanel, StylePanel } from "./Panels";
 import Subtitles from "./Subtitles";
-import { useVoice, VoicePanel } from "./Voice";
+import { VoicePanel } from "./Voice";
+import { MusicPanel } from "./Music";
+import { CanvasPanel } from "./Title";
+import { spoken } from "./lettering";
 import { useProject } from "./useProject";
+import { useSound } from "./useSound";
 
-const TABS = [["subs", "Phụ đề", Captions], ["cover", "Vùng che", Crop], ["style", "Kiểu chữ", Type], ["voice", "Thuyết minh", MicVocal], ["cut", "Cắt video", Scissors], ["ctx", "Bối cảnh", Languages]];
+const TABS = [["subs", "Phụ đề", Captions], ["cover", "Vùng che", Crop], ["style", "Kiểu chữ", Type], ["canvas", "Tiêu đề", PanelTop], ["voice", "Thuyết minh", MicVocal], ["music", "Nhạc nền", Music], ["cut", "Cắt, tốc độ", Scissors], ["ctx", "Bối cảnh", Languages]];
 
 export default function Editor({ pid, settings, onSettings, openSettings }) {
   const toast = useToast(), ready = settings?.ready;
@@ -19,18 +23,22 @@ export default function Editor({ pid, settings, onSettings, openSettings }) {
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [raw, setRaw] = useState(false);
+  const [view, setView] = useState(""); // xem như trên màn hình TikTok: "phone", "pc"
   const [sel, setSel] = useState(null);
+  const [pick, setPick] = useState(null); // câu vừa bấm vào ngay trên hình
   const [mark, setMark] = useState(null);
   const [frame, setFrame] = useState(null);
-  const video = useRef(null);
+  const video = useRef(null), stage = useRef(null);
   const loaded = !!p?.info.duration;
-  const plan = useVoice(p, url, video, muted, raw);
+  const plan = useSound(p, url, video, muted, raw);
 
   useEffect(() => { document.title = !p ? "Dịch Video" : locked ? `${Math.round(p.progress * 100)}% ${p.name}` : p.name; }, [p?.name, p?.progress, locked]);
   useEffect(() => () => { document.title = "Dịch Video"; }, []);
 
   // ---------- phát video ----------
-  const seek = useCallback((t) => { setTime(t); if (video.current) video.current.currentTime = t; }, []);
+  const head = p?.cuts.find(([a, b]) => a < 0.01 && b < 0.3)?.[1] ?? 0; // vài khung hình đầu là ảnh bìa, bản xuất không có
+  const seek = useCallback((t) => { t = t < head ? head + 0.001 : t; setTime(t); if (video.current) video.current.currentTime = t; }, [head]);
+  useEffect(() => { if (loaded && head && video.current.currentTime < head) seek(0); }, [loaded, head, seek]);
   useEffect(() => { // cập nhật mượt khi đang phát
     if (!playing) return;
     let id; const f = () => { if (video.current) setTime(video.current.currentTime); id = requestAnimationFrame(f); };
@@ -67,6 +75,7 @@ export default function Editor({ pid, settings, onSettings, openSettings }) {
     return {
       play: (s) => { seek(s.start + 0.01); video.current?.play(); },
       focus: (s) => { const t = now(); if (video.current?.paused && !(t >= s.start && t < s.end)) seek(s.start + 0.01); },
+      show: (tag) => { video.current?.pause(); setPick(tag.ids[0]); seek(tag.start + 0.01); },
       text: (s, k, v) => set((l) => l.map((x) => (x.id === s.id ? { ...x, [k]: v } : x)), `${k}:${s.id}`),
       time: (s, a, b) => {
         b = Math.min(b, cur.current.info.duration);
@@ -76,15 +85,21 @@ export default function Editor({ pid, settings, onSettings, openSettings }) {
       remove: (s) => set((l) => l.filter((x) => x.id !== s.id)),
       translate: (s) => translate([s.id]),
       mute: (s) => set((l) => l.map((x) => (x.id === s.id ? { ...x, mute: !x.mute } : x))),
+      tag: (tag, vi) => set((l) => l.map((x) => (tag.ids.includes(x.id) ? { ...x, vi } : x)), `tag:${tag.zh}`),
+      untag: (tag) => set((l) => l.filter((x) => !tag.ids.includes(x.id))),
+      spot: (id, o) => set((l) => l.map((x) => (x.id === id ? { ...x, spot: { ...x.spot, ...o } } : x)), o.at && `spot:${id}:${"size" in o}`),
       merge: (s) => set((l) => {
-        const i = l.findIndex((x) => x.id === s.id), a = l[i], b = l[i + 1], join = (x, y, c) => [x, y].filter(Boolean).join(c);
-        return b ? [...l.slice(0, i), { ...a, end: Math.max(a.end, b.end), zh: join(a.zh, b.zh, "，"), vi: join(a.vi, b.vi, " ") }, ...l.slice(i + 2)] : l;
+        const i = l.findIndex((x) => x.id === s.id), j = l.findIndex((x, n) => n > i && spoken(x)), a = l[i], b = l[j], join = (x, y, c) => [x, y].filter(Boolean).join(c);
+        if (j < 0) return l;
+        const spot = a.spot && { ...a.spot, cover: [...a.spot.cover, ...(b.spot?.cover || [])] }; // câu sau mất chỗ đứng riêng nhưng chữ gốc của nó vẫn phải che
+        return l.filter((x) => x !== b).map((x) => (x === a ? { ...a, end: Math.max(a.end, b.end), zh: join(a.zh, b.zh, "，"), vi: join(a.vi, b.vi, " "), ...(spot && { spot }) } : x));
       }),
       split: (s) => set((l) => {
         const i = l.findIndex((x) => x.id === s.id), x = l[i], t = now();
         const at = t > x.start + 0.2 && t < x.end - 0.2 ? t : (x.start + x.end) / 2, f = (at - x.start) / (x.end - x.start);
         const words = x.vi.split(" "), c = Math.round(words.length * f), z = Math.round(x.zh.length * f);
-        return [...l.slice(0, i), { ...x, end: at, zh: x.zh.slice(0, z), vi: words.slice(0, c).join(" ") }, { ...x, id: nextId(l), start: at, zh: x.zh.slice(z), vi: words.slice(c).join(" ") }, ...l.slice(i + 1)];
+        const rest = { ...x, id: nextId(l), start: at, zh: x.zh.slice(z), vi: words.slice(c).join(" "), ...(x.spot && { spot: { ...x.spot, cover: [] } }) }; // khung che ở lại với nửa đầu, vẫn che suốt cả câu cũ
+        return [...l.slice(0, i), { ...x, end: at, zh: x.zh.slice(0, z), vi: words.slice(0, c).join(" ") }, rest, ...l.slice(i + 1)].sort((a, b) => a.start - b.start);
       }),
       add: () => set((l) => { const d = cur.current.info.duration, t = Math.min(now(), Math.max(0, d - 0.5)); return [...l, { id: nextId(l), start: t, end: Math.min(d, t + 2), zh: "", vi: "", src: "manual" }].sort((a, b) => a.start - b.start); }),
       replace: (f, n) => { set((l) => l.map((s) => { const vi = f(s.vi); return vi === s.vi ? s : { ...s, vi }; })); toast(`Đã thay ${n} chỗ`, "ok"); },
@@ -93,7 +108,7 @@ export default function Editor({ pid, settings, onSettings, openSettings }) {
   const onSrt = async (file) => {
     const list = await readSrt(file, p.info.duration).catch(() => []);
     if (!list.length) return toast("Không đọc được câu nào khớp với video trong file này");
-    if (!p.segments.length || confirm(`Thay ${p.segments.length} câu hiện tại bằng ${list.length} câu trong file?`)) { change("segments", list); setTab("subs"); toast(`Đã nạp ${list.length} câu`, "ok"); }
+    if (!p.segments.length || confirm(`Thay ${p.segments.filter(spoken).length} câu hiện tại bằng ${list.length} câu trong file?`)) { change("segments", keepSpots(p.segments, list)); setTab("subs"); toast(`Đã nạp ${list.length} câu`, "ok"); }
   };
 
   const showFrame = async () => {
@@ -105,7 +120,7 @@ export default function Editor({ pid, settings, onSettings, openSettings }) {
       setFrame(URL.createObjectURL(await r.blob()));
     } catch (e) { setFrame(null); toast(e.message); }
   };
-  const saveDefault = async (key, done) => { try { onSettings(await api.put("/api/settings", { [key]: p[key] })); toast(done, "ok"); } catch (e) { toast(e.message); } };
+  const saveDefault = async (key, done, value = p[key]) => { try { onSettings(await api.put("/api/settings", { [key]: value })); toast(done, "ok"); } catch (e) { toast(e.message); } };
 
   if (gone) return <main className="grid min-h-dvh place-items-center p-6 text-center"><div><p className="mb-4">{gone}</p><a className="btn btn-main" href="#/">Về trang chính</a></div></main>;
   if (!p) return <main className="grid min-h-dvh place-items-center"><Spin className="size-6" /></main>;
@@ -122,7 +137,9 @@ export default function Editor({ pid, settings, onSettings, openSettings }) {
   );
 
   const todo = p.segments.filter((s) => s.zh.trim() && !s.vi.trim()).length;
-  const now = p.segments.find((s) => time >= s.start && time < s.end)?.id;
+  const showing = (s) => time >= s.start && time < s.end;
+  const now = (p.segments.find((s) => s.id === pick && showing(s)) || p.segments.findLast((s) => spoken(s) && showing(s)))?.id;
+  const editing = tab === "cover" && !locked && !raw && !view;
   const doRender = () => (!todo || confirm(`Còn ${todo} câu chưa dịch. Những câu đó sẽ không có phụ đề Việt trong video. Vẫn xuất?`)) && job("render");
 
   return (
@@ -139,6 +156,7 @@ export default function Editor({ pid, settings, onSettings, openSettings }) {
         </span>
         <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:[&_.btn]:px-3 max-sm:[&>*]:grow">
         <button className="btn btn-soft" disabled={locked || !p.segments.length || (ready && !todo)} onClick={() => translate()}><Languages className="size-4" /> {!ready ? "Cài LLM để dịch" : todo && todo < p.segments.length ? `Dịch câu còn thiếu (${todo})` : todo || !p.segments.length ? "Dịch sang tiếng Việt" : "Đã dịch hết"}</button>
+        {p.has_output && !locked && <button className="btn btn-ghost px-3" onClick={() => setResult(true)}><Play className="size-4" /> Xem bản đã xuất</button>}
         <details className="relative" onClick={(e) => e.target.closest("a") && e.currentTarget.removeAttribute("open")}>
           <summary className="btn btn-soft list-none"><Download className="size-4" /> Tải về <ChevronDown className="size-3.5" /></summary>
           <div className="absolute right-0 z-30 mt-1 w-64 max-sm:fixed max-sm:inset-x-3 max-sm:w-auto rounded-xl border border-ink-700 bg-ink-850 p-1 text-sm shadow-2xl [&>a]:block [&>a]:rounded-lg [&>a]:px-3 [&>a]:py-2 [&>a:hover]:bg-ink-700">
@@ -160,31 +178,40 @@ export default function Editor({ pid, settings, onSettings, openSettings }) {
               <TriangleAlert className="size-4 shrink-0" /><span className="min-w-0 flex-1 break-words">{p.error || "Bạn đã dừng giữa chừng."}</span>
               {p.can_retry && <button className="btn btn-soft h-8 px-3" onClick={() => job("retry")}><RotateCcw className="size-3.5" /> Chạy lại</button>}
             </div>)}
-          <Stage p={p} video={video} time={time} onTime={setTime} editing={tab === "cover" && !locked && !raw} sel={sel} onSel={setSel} raw={raw}
-            onRegion={(r) => change("regions", (l) => l.map((x) => (x.id === r.id ? r : x)), `region:${r.id}`)} />
+          <Stage p={p} frame={stage} video={video} time={time} onTime={setTime} editing={editing} view={view} sel={sel} onSel={setSel} raw={raw}
+            pick={pick} onPick={setPick} onSpot={!editing && !locked && !view && tab !== "canvas" ? act.spot : undefined}
+            onRegion={(r) => change("regions", (l) => l.map((x) => (x.id === r.id ? r : x)), `region:${r.id}`)}
+            onCanvas={tab === "canvas" && !locked && !view ? (o, tag) => change("canvas", (x) => ({ ...x, ...o }), tag) : undefined} />
           <Timeline p={p} time={time} onSeek={seek} mark={mark} />
           <div className="flex flex-wrap items-center gap-2">
             <button className="btn btn-soft w-10 px-0" aria-label={playing ? "Tạm dừng" : "Phát"} title="Phím cách" onClick={toggle}>{playing ? <Pause className="size-4 fill-current" /> : <Play className="size-4 fill-current" />}</button>
             <button className="btn btn-soft w-10 px-0" aria-label={muted ? "Bật tiếng" : "Tắt tiếng"} onClick={() => { video.current.muted = !muted; setMuted(!muted); }}>{muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}</button>
             <span className="text-sm text-mute tabular-nums">{clock(time)} / {clock(p.info.duration)}</span>
+            {p.rate && <button className={`btn btn-ghost px-2 tabular-nums ${p.rate === 1 ? "" : "text-brand-hi"}`} title="Tốc độ video gốc, bấm để chỉnh" onClick={() => setTab("cut")}><Gauge className="size-4" /> {times(p.rate)}</button>}
+            <span role="group" aria-label="Xem như trên TikTok" className="flex items-center rounded-lg bg-ink-850 p-1 text-sm">
+              <span className="px-2 text-mute">TikTok</span>
+              {[["phone", "Điện thoại", Smartphone], ["pc", "Máy tính", Monitor]].map(([k, name, Icon]) => <button key={k} aria-pressed={view === k} title={`Xem như trên TikTok bản ${name.toLowerCase()}`} onClick={() => setView(view === k ? "" : k)} className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 font-medium ${view === k ? "bg-ink-600 text-paper" : "text-mute hover:text-paper"}`}><Icon className="size-4" /> {name}</button>)}
+              {view && <button className="icon-btn" aria-label="Xem toàn màn hình" title="Xem toàn màn hình, bấm Esc để thoát" onClick={() => stage.current.requestFullscreen().catch(() => toast("Trình duyệt không cho mở toàn màn hình"))}><Maximize className="size-4" /></button>}
+            </span>
             <span className="ml-auto flex flex-wrap gap-2">
-              {p.has_output && !locked && <button className="btn btn-ghost" onClick={() => setResult(true)}><Play className="size-4" /> Xem bản đã xuất</button>}
-              <button className={`btn btn-soft ${raw ? "text-brand-hi" : ""}`} aria-pressed={raw} onClick={() => setRaw(!raw)} title="Tạm bỏ khung che và phụ đề Việt để so với hình gốc"><SplitSquareHorizontal className="size-4" /> Hình gốc</button>
+              <button className={`btn btn-soft ${raw ? "text-brand-hi" : ""}`} aria-pressed={raw} onClick={() => setRaw(!raw)} title="Tạm bỏ khung che, phụ đề Việt, thuyết minh, nhạc và tốc độ để so với video gốc"><SplitSquareHorizontal className="size-4" /> Hình gốc</button>
               <button className="btn btn-soft" disabled={locked} onClick={showFrame} title="Dựng khung hình này đúng như khi xuất"><Eye className="size-4" /> Xem khung thật</button>
             </span>
           </div>
-          {!locked && p.warnings.map((w) => <p key={w} className="flex gap-2 rounded-xl bg-logo/10 p-3 text-sm text-logo"><TriangleAlert className="mt-0.5 size-4 shrink-0" />{w}</p>)}
+          {!locked && p.warnings.filter((w) => !(w.startsWith("Chưa viết được tiêu đề") && p.canvas?.text.trim())).map((w) => <p key={w} className="flex gap-2 rounded-xl bg-logo/10 p-3 text-sm text-logo"><TriangleAlert className="mt-0.5 size-4 shrink-0" />{w}</p>)}
         </section>
 
         <aside className="flex min-h-0 min-w-0 flex-col border-t border-ink-800 bg-ink-900 lg:border-t-0 lg:border-l">
-          <div role="tablist" className="flex overflow-x-auto border-b border-ink-800 px-2">
-            {TABS.map(([k, name, Icon]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`flex shrink-0 flex-1 flex-col items-center gap-1 border-b-2 px-2 py-2.5 text-xs font-medium whitespace-nowrap ${tab === k ? "border-brand text-paper" : "border-transparent text-mute hover:text-paper"}`}><Icon className="size-4" />{name}</button>)}
+          <div role="tablist" className="grid grid-cols-4 gap-1 border-b border-ink-800 p-1.5">
+            {TABS.filter(([k]) => !["music", "canvas"].includes(k) || p[k]).map(([k, name, Icon]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => { setTab(k); if (k === "cover") setView(""); }} className={`flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-1 py-2 text-xs font-medium whitespace-nowrap max-sm:flex-col max-sm:gap-1 ${tab === k ? "bg-ink-700 text-paper" : "text-mute hover:bg-ink-850 hover:text-paper"}`}><Icon className={`size-4 shrink-0 ${tab === k ? "text-brand-hi" : ""}`} />{name}</button>)}
           </div>
           {tab === "subs" ? <Subtitles segments={p.segments} cur={now} locked={locked} act={act} voiced={p.voice.on} plan={plan} /> : (
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
               {tab === "cover" && <CoverPanel p={p} time={time} locked={locked} sel={sel} onSel={setSel} seek={seek} change={change} />}
               {tab === "style" && <StylePanel p={p} locked={locked} change={change} onDefault={() => saveDefault("style", "Video mới sẽ dùng kiểu chữ này")} />}
-              {tab === "voice" && <VoicePanel p={p} voices={settings?.voices || []} plan={plan} locked={locked} change={change} job={job} onFix={(s) => { seek(s.start + 0.01); setTab("subs"); }} onDefault={() => saveDefault("voice", "Video mới sẽ được đọc bằng giọng này")} />}
+              {tab === "canvas" && <CanvasPanel p={p} url={url} locked={locked} ready={ready} openSettings={openSettings} change={change} flush={flush} onDefault={() => saveDefault("canvas", "Video mới sẽ được đặt vào khung này, AI viết tiêu đề", { ...p.canvas, text: "", cut_top: 0, cut_bottom: 0 })} />}
+              {tab === "voice" && <VoicePanel p={p} voices={settings?.voices || []} eleven={settings?.eleven || {}} plan={plan} video={video} locked={locked} change={change} job={job} onFix={(s) => { seek(s.start + 0.01); setTab("subs"); }} onDefault={() => saveDefault("voice", "Video mới sẽ được đọc bằng giọng này")} />}
+              {tab === "music" && <MusicPanel p={p} tunes={settings?.tunes || []} onSettings={onSettings} video={video} locked={locked} change={change} flush={flush} onDefault={() => saveDefault("music", "Video mới sẽ dùng nhạc nền này")} />}
               {tab === "cut" && <CutPanel p={p} time={time} locked={locked} mark={mark} setMark={setMark} seek={seek} change={change} />}
               {tab === "ctx" && <ContextPanel p={p} locked={locked} change={change} translate={translate} job={job} onSrt={onSrt} />}
             </div>)}

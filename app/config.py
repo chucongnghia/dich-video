@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -13,6 +14,7 @@ DATA = Path(os.environ.get("DICHVIDEO_DATA", ROOT / "data")).resolve()
 PROJECTS = DATA / "projects"
 MODELS = DATA / "models"
 FONTS = ROOT / "app" / "fonts"
+TUNES = ROOT / "app" / "nhac"
 UI = ROOT / "frontend" / "dist"
 SETTINGS = DATA / "settings.json"
 
@@ -36,19 +38,32 @@ PROVIDERS: dict[str, dict] = {
                "key_url": ""},
 }
 ASR_MODELS = ["large-v3-turbo", "medium", "small"]
-VOICES = {"phuong_linh": ("Phương Linh", "nữ"), "ngoc_huyen": ("Ngọc Huyền", "nữ"), "khanh_vy": ("Khánh Vy", "nữ"),
-          "bao_kim": ("Bảo Kim", "nữ"), "quynh_nhu": ("Quỳnh Như", "nữ"), "gia_bao": ("Gia Bảo", "nam"),
-          "quang_huy": ("Quang Huy", "nam"), "hoang_nam": ("Hoàng Nam", "nam"), "thanh_phong": ("Thanh Phong", "nam, giọng cao"),
-          "huu_dat": ("Hữu Đạt", "nam"),
-          "be_na": ("Bé Na", "bé gái"), "be_bong": ("Bé Bông", "bé gái nhỏ"), "be_ti": ("Bé Tí", "bé trai"), "be_miu": ("Miu", "thiếu nữ")}
-# Giọng trẻ con: pha từ các giọng người lớn ở trên rồi thu nhỏ ống giọng đi từng này lần (cao độ cũng lên theo).
-# Pha nửa nam nửa nữ thì giọng nhảy tông giữa các câu; giọng nam chỉ nên góp khoảng 30%.
-KIDS = {"be_na": ({"khanh_vy": .5, "phuong_linh": .5}, 1.33), "be_bong": ({"ngoc_huyen": 1}, 1.28),
-        "be_ti": ({"gia_bao": .3, "phuong_linh": .7}, 1.33), "be_miu": ({"quynh_nhu": 1}, 1.18)}
+VOICES = {"ngoc_huyen": ("Ngọc Huyền", "nữ, trầm ấm"), "quynh_nhu": ("Quỳnh Như", "nữ"), "be_miu": ("Miu", "thiếu nữ"),
+          "adam": ("Adam", "nam trầm, giàu cảm xúc"), "adam_goc": ("Adam ElevenLabs", "bản gốc, tính vào gói của bạn")}
+KIDS = {"be_miu": ({"quynh_nhu": 1}, 1.18)}  # pha từ những giọng nào, rồi thu nhỏ ống giọng đi mấy lần (cao độ cũng lên theo)
+SOFT = {"ngoc_huyen": .94}  # được hạ xuống từng này lần rồi làm ấm (tts_worker.soften)
+# Adam đổi sắc thái theo cảm xúc của từng câu (app/mood.py): pha từ những giọng nào, nhịp nhanh chậm so với tốc độ đã chọn. Bốn bản pha
+# này nghe vẫn là một người; pha lệch hơn nữa thì thành người khác. Đổi số ở SOFT hay MOODS thì video cũ dùng giọng đó tự đọc lại.
+MOODS = {"adam": {"": ({"gia_bao": .5, "quang_huy": .5}, 1), "buồn": ({"gia_bao": .35, "quang_huy": .35, "huu_dat": .3}, .93),
+                  "căng": ({"quang_huy": .55, "huu_dat": .45}, .97), "vui": ({"gia_bao": .45, "quang_huy": .4, "thanh_phong": .15}, 1.06)}}
+TELLERS = {"ngoc_huyen", "adam", "adam_goc"}  # giọng kể chuyện: đọc liền cả câu dù phụ đề chẻ nhỏ, hết câu thì lấy hơi
 # on: có thuyết minh; speed: tốc độ đọc; volume: độ to giọng đọc; original: tiếng gốc còn bao nhiêu phần trong lúc đọc; subs: vẫn hiện phụ đề
 DEFAULT_VOICE = {"on": False, "name": "ngoc_huyen", "speed": 1.1, "volume": 1.0, "original": .2, "subs": True}
-# auto_render: dịch xong thì xuất luôn; style, voice: kiểu chữ và thuyết minh mặc định cho video mới
-DEFAULTS = {"provider": "claude_code", "providers": {}, "asr_model": "large-v3-turbo", "auto_render": False, "style": {}, "voice": {}}
+# Nhạc nền có sẵn: (tên, không khí). Tác giả và giấy phép ghi trong app/nhac/NGUON.md.
+MUSIC = {"dem_khuya": ("Đêm khuya", "lo-fi buồn"), "lang_le": ("Lặng lẽ", "lo-fi trầm lắng"), "ngay_mua": ("Ngày mưa", "piano buồn"),
+         "mot_minh": ("Một mình", "piano man mác"), "nang_am": ("Nắng ấm", "nhẹ nhàng, cảm động"), "nghet_tho": ("Nghẹt thở", "hồi hộp, căng thẳng"),
+         "pho_dem": ("Phố đêm", "điện tử, dồn dập"), "ra_tran": ("Ra trận", "hùng tráng"), "rung_ron": ("Rùng rợn", "kinh dị, u ám"),
+         "tinh_nghich": ("Tinh nghịch", "vui, hài")}
+# on: có nhạc nền; track: bản nào; volume: độ to nhạc, 1 là to ngang giọng đọc; source: tiếng gốc của cả video còn bao nhiêu phần
+DEFAULT_MUSIC = {"on": False, "track": "dem_khuya", "volume": .2, "source": 1.0}
+# Khung dọc 9:16 có tiêu đề (app/canvas.py). text: tiêu đề, chữ giữa hai dấu * dùng màu nhấn; size: cỡ chữ, % bề ngang khung; accent: màu nhấn;
+# edge: màu viền, hoặc màu ô nền; box: chữ trần, ô ôm từng dòng, dải ngang; pos: 0 là sát mép trên khung, 100 là sát mép trên hình;
+# back: "blur" là nền làm mờ từ video, không thì mã màu; zoom, y: cỡ và vị trí hình trong khung, y = None là tự chọn;
+# cut_top, cut_bottom: bỏ bao nhiêu % ở trên, ở dưới hình gốc; subs: phụ đề nằm trong hình hay dưới hình
+DEFAULT_CANVAS = {"on": False, "text": "", "font": "montserrat", "size": 8.0, "color": "#ffe600", "accent": "#ffffff", "edge": "#000000", "box": "none", "pos": 85.0,
+                  "back": "blur", "zoom": 100.0, "y": None, "cut_top": 0.0, "cut_bottom": 0.0, "subs": "in"}
+# auto_render: dịch xong thì xuất luôn; style, voice, music, canvas: kiểu chữ, thuyết minh, nhạc nền và khung tiêu đề mặc định cho video mới
+DEFAULTS = {"provider": "claude_code", "providers": {}, "asr_model": "large-v3-turbo", "auto_render": False, "style": {}, "voice": {}, "music": {}, "canvas": {}, "eleven_key": ""}
 
 _lock = threading.Lock()
 
@@ -76,7 +91,7 @@ def _write(s: dict) -> None:
 
 
 def update(patch: dict) -> dict:
-    """patch: {provider?, asr_model?, auto_render?, style?, voice?, api_key?, model?, base_url?, clear_key?}; key/model/url gắn với provider."""
+    """patch: {provider?, asr_model?, auto_render?, style?, voice?, music?, canvas?, eleven_key?, api_key?, model?, base_url?, clear_key?}; key/model/url gắn với provider."""
     with _lock:
         s = load()
         s["providers"] = {k: dict(v) for k, v in s["providers"].items()}
@@ -88,7 +103,7 @@ def update(patch: dict) -> dict:
             if patch["asr_model"] not in ASR_MODELS:
                 raise ValueError("Model nhận giọng nói không hợp lệ")
             s["asr_model"] = patch["asr_model"]
-        for k in ("auto_render", "style", "voice"):
+        for k in ("auto_render", "style", "voice", "music", "canvas", "eleven_key"):
             if patch.get(k) is not None:
                 s[k] = patch[k]
         p = s["providers"].setdefault(pid, {})
@@ -125,6 +140,32 @@ def llm_ready(llm: dict | None = None) -> bool:
     return bool(c["base_url"] and c["model"] and (c["api_key"] or c["id"] == "custom"))
 
 
+def voice(saved: dict) -> dict:
+    """Cài đặt thuyết minh đầy đủ. Giọng đã bỏ khỏi app thì đổi về giọng mặc định."""
+    v = {**DEFAULT_VOICE, **saved}
+    return v if v["name"] in VOICES else {**v, "name": DEFAULT_VOICE["name"]}
+
+
+def tune(tid: str) -> Path | None:
+    """File của một bản nhạc: có sẵn trong app, hoặc người dùng tự thêm."""
+    f = (TUNES if tid in MUSIC else DATA / "music") / f"{tid}.m4a"
+    return f if re.fullmatch(r"\w{1,40}", tid) and f.exists() else None
+
+
+def music(saved: dict) -> dict:
+    """Cài đặt nhạc nền đầy đủ. Đang tắt mà bản nhạc không còn thì đổi về bản mặc định; đang bật thì để lúc xuất báo lỗi cho rõ."""
+    m = {**DEFAULT_MUSIC, **saved}
+    return m if m["on"] or tune(m["track"]) else {**m, "track": DEFAULT_MUSIC["track"]}
+
+
+def canvas(saved: dict) -> dict:
+    return {**DEFAULT_CANVAS, **saved}
+
+
+def _hint(key: str) -> str:
+    return f"…{key[-4:]}" if len(key) >= 12 else ""
+
+
 def public() -> dict:
     """Bản an toàn cho trình duyệt: không bao giờ trả API key."""
     s = load()
@@ -135,8 +176,9 @@ def public() -> dict:
         out.append({"id": pid, "name": p["name"], "key_url": p["key_url"],
                     "base_url": saved.get("base_url") or p["base_url"], "model": saved.get("model") or p.get("default_model", ""),
                     "kind": p["kind"],
-                    "has_key": bool(key), "key_hint": f"…{key[-4:]}" if len(key) >= 12 else ""})
+                    "has_key": bool(key), "key_hint": _hint(key)})
     return {"provider": s["provider"], "asr_model": s["asr_model"], "asr_models": ASR_MODELS,
-            "auto_render": bool(s["auto_render"]), "voice": {**DEFAULT_VOICE, **s["voice"]},
-            "voices": [{"id": k, "name": name, "sex": sex, "kid": k in KIDS} for k, (name, sex) in VOICES.items()],
+            "auto_render": bool(s["auto_render"]), "voice": voice(s["voice"]), "music": music(s["music"]), "canvas": canvas(s["canvas"]),
+            "voices": [{"id": k, "name": name, "sex": sex} for k, (name, sex) in VOICES.items()],
+            "eleven": {"has_key": bool(s["eleven_key"]), "key_hint": _hint(s["eleven_key"])},
             "providers": out, "claude_code": {**claude_code.status(), "models": claude_code.MODELS}, "ready": llm_ready(active_llm(s))}

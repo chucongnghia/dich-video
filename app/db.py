@@ -9,12 +9,13 @@ from contextlib import contextmanager
 
 from . import config
 
-JSON_COLS = {"info", "segments", "regions", "cuts", "style", "voice", "context", "warnings", "job"}
-COLS = {"name", "source", "status", "stage", "stage_at", "progress", "message", "error", "output_at", *JSON_COLS}
+JSON_COLS = {"info", "segments", "regions", "cuts", "style", "voice", "music", "canvas", "context", "warnings", "job"}
+COLS = {"name", "source", "status", "stage", "stage_at", "progress", "message", "error", "output_at", "rate", *JSON_COLS}
 LIGHT = "id,name,source,created,status,stage,stage_at,progress,message,error,output_at,edited_at,info,voice,warnings,job,total,done"
-EDITS = {"segments", "regions", "cuts", "style", "voice"}  # đổi những phần này thì bản đã xuất thành bản cũ
+EDITS = {"segments", "regions", "cuts", "rate", "style", "voice", "music", "canvas"}  # đổi những phần này thì bản đã xuất thành bản cũ
+# own: chữ đặt đúng chỗ chữ gốc trên hình thì giữ luôn màu của chữ gốc
 DEFAULT_STYLE = {"size": 6.6, "color": "#ffffff", "outline_color": "#000000", "outline": 3.0,
-                 "bold": True, "box": False, "y": 92.0}
+                 "bold": True, "box": False, "y": 92.0, "own": True}
 
 
 @contextmanager
@@ -41,12 +42,15 @@ def init() -> None:
             warnings TEXT NOT NULL DEFAULT '[]')""")
         have = {r["name"] for r in c.execute("PRAGMA table_info(projects)")}
         # job: việc đang làm hoặc làm dở {kind, opt, tries}, để bấm chạy lại và để làm tiếp sau khi mở lại app
+        # rate: tốc độ của video khi xuất, so với video gốc
         # total, done: số câu và số câu đã dịch, để danh sách video không phải đọc hết phụ đề
         for col, kind in (("job", "TEXT NOT NULL DEFAULT '{}'"), ("stage_at", "REAL"), ("edited_at", "REAL"),
                           ("total", "INTEGER NOT NULL DEFAULT 0"), ("done", "INTEGER NOT NULL DEFAULT 0"),
-                          ("voice", "TEXT NOT NULL DEFAULT '{}'")):
+                          ("voice", "TEXT NOT NULL DEFAULT '{}'"), ("music", "TEXT NOT NULL DEFAULT '{}'"), ("canvas", "TEXT NOT NULL DEFAULT '{}'"),
+                          ("rate", "REAL NOT NULL DEFAULT 1")):
             if col not in have:
                 c.execute(f"ALTER TABLE projects ADD COLUMN {col} {kind}")
+        c.execute("CREATE TABLE IF NOT EXISTS music(id TEXT PRIMARY KEY, name TEXT NOT NULL, created REAL NOT NULL)")
         if "total" not in have:
             for r in c.execute("SELECT id, segments FROM projects").fetchall():
                 c.execute("UPDATE projects SET total=?, done=? WHERE id=?", (*_count(json.loads(r["segments"])), r["id"]))
@@ -62,7 +66,9 @@ def _row(r: sqlite3.Row) -> dict:
         d[k] = json.loads(d[k])
     if "style" in d:
         d["style"] = {**DEFAULT_STYLE, **d["style"]}
-    d["voice"] = {**config.DEFAULT_VOICE, **d["voice"]}
+    d["voice"] = config.voice(d["voice"])
+    if "music" in d:
+        d["music"], d["canvas"] = config.music(d["music"]), config.canvas(d["canvas"])
     return d
 
 
@@ -73,8 +79,8 @@ def new_id() -> str:
 def create(pid: str, name: str, source: str, info: dict) -> dict:
     with _conn() as c:
         cfg = config.load()
-        c.execute("INSERT INTO projects(id,name,source,created,info,style,voice) VALUES(?,?,?,?,?,?,?)",
-                  (pid, name, source, time.time(), json.dumps(info), json.dumps(cfg["style"]), json.dumps(cfg["voice"])))
+        c.execute("INSERT INTO projects(id,name,source,created,info,style,voice,music,canvas) VALUES(?,?,?,?,?,?,?,?,?)",
+                  (pid, name, source, time.time(), json.dumps(info), *(json.dumps(cfg[k]) for k in ("style", "voice", "music", "canvas"))))
     return get(pid)
 
 
@@ -127,3 +133,32 @@ def unfinished() -> list[dict]:
 def delete(pid: str) -> None:
     with _conn() as c:
         c.execute("DELETE FROM projects WHERE id=?", (pid,))
+
+
+# ---------- nhạc người dùng tự thêm ----------
+
+def _tune(r: sqlite3.Row) -> dict:
+    return {"id": r["id"], "name": r["name"], "note": "nhạc bạn thêm", "mine": True}
+
+
+def tunes() -> list[dict]:
+    with _conn() as c:
+        return [_tune(r) for r in c.execute("SELECT * FROM music ORDER BY created DESC").fetchall()]
+
+
+def add_tune(tid: str, name: str) -> dict:
+    with _conn() as c:
+        c.execute("INSERT INTO music VALUES(?,?,?)", (tid, name, time.time()))
+        return _tune(c.execute("SELECT * FROM music WHERE id=?", (tid,)).fetchone())
+
+
+def delete_tune(tid: str) -> None:
+    with _conn() as c:
+        c.execute("DELETE FROM music WHERE id=?", (tid,))
+
+
+def tune_users(tid: str) -> list[str]:
+    """Tên những video đang bật bản nhạc này."""
+    with _conn() as c:
+        return [r["name"] for r in c.execute("SELECT name, music FROM projects WHERE music LIKE ?", (f"%{tid}%",)).fetchall()
+                if (m := json.loads(r["music"])).get("on") and m.get("track") == tid]

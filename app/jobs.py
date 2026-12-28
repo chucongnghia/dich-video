@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import config, db, detect, fetch, llm, media, render, translate, voice
+from . import config, db, detect, fetch, llm, media, render, title, translate, voice
 
 log = logging.getLogger("dichvideo")
 _queues: dict[str, queue.Queue] = {k: queue.Queue() for k in ("download", "analyze", "translate", "voice", "render")}
@@ -135,7 +135,8 @@ def _analyze(pid: str, rep: Reporter, ev: threading.Event, source: str = "auto")
     info, src, warnings = p["info"], d / p["source"], []
 
     def ocr(report, stop):
-        _worker_cmd("app.ocr_worker", [str(src), str(d / "ocr.json"), json.dumps(info)], report, stop)
+        mode = source if source in ("auto", "all") else "band"
+        _worker_cmd("app.ocr_worker", [str(src), str(d / "ocr.json"), json.dumps({**info, "mode": mode})], report, stop)
         return json.loads((d / "ocr.json").read_text("utf-8"))
 
     def asr(report, stop):
@@ -161,7 +162,12 @@ def _analyze(pid: str, rep: Reporter, ev: threading.Event, source: str = "auto")
         heard = {"segments": []}
     if heard.get("slow"):
         warnings.append("Không dùng được GPU để nghe lời thoại nên đã chuyển sang CPU (chậm hơn).")
-    segs = detect.merge_sources([] if source == "asr" else seen["segments"], heard["segments"])
+    if seen["all"]:
+        segs, ignored = detect.with_speech(seen["segments"], heard["segments"], info["duration"])
+        if ignored:
+            warnings.append("Lời nghe được không trùng với chữ trên hình (thường là lời bài hát) nên app chỉ dịch chữ. Muốn dịch lời nói thì mở thẻ Bối cảnh, bấm “Chỉ nghe lời thoại”.")
+    else:
+        segs = detect.merge_sources([] if source == "asr" else seen["segments"], heard["segments"])
     lang = heard.get("language", "zh")
     if lang != "zh" and any(s["src"] == "asr" for s in segs):
         warnings.append(f"Người trong video nói {LANGS.get(lang, 'ngôn ngữ khác (' + lang + ')')}, không phải tiếng Trung. "
@@ -177,7 +183,13 @@ def _analyze(pid: str, rep: Reporter, ev: threading.Event, source: str = "auto")
         # Đặt dòng chữ Việt vào giữa hàng chữ cũ (y là mép dưới của dòng chữ).
         half = style["size"] / 2 * min(info["width"], info["height"]) / info["height"]
         style["y"] = round(min(98.5, max(5, sum(seen["band"]) * 50 + half)), 1)
-    db.update(pid, segments=segs, regions=regions, style=style, warnings=warnings)
+    if seen["head"] and not p["cuts"]:
+        db.update(pid, cuts=[[0, seen["head"]]])
+        warnings.append("Vài khung hình đầu là ảnh bìa có chữ Trung nên đã được cắt bỏ (chưa tới một phần tư giây).")
+    db.update(pid, segments=segs, regions=regions, style=style, warnings=warnings, context=p["context"] if p["context"].get("mine") else {})  # bối cảnh do LLM viết theo lời cũ thì viết lại
+    if p["canvas"]["on"] and not (p["canvas"]["cut_top"] or p["canvas"]["cut_bottom"]):
+        top, low = media.bars(src, info)
+        db.update(pid, canvas={**p["canvas"], "cut_top": top, "cut_bottom": low})
     return ("translate", {"auto": True}) if segs and config.llm_ready() else None
 
 
@@ -194,7 +206,7 @@ def _translate(pid: str, rep: Reporter, ev: threading.Event, ids: list[int] | No
     rep.stage("translate", "Đang đọc hiểu nội dung")
     if not ctx.get("summary") and not ctx.get("glossary"):
         try:
-            ctx = translate.build_context(cfg, segs, ev)
+            ctx = translate.build_context(cfg, segs, ev, p["name"])
             db.update(pid, context=ctx)
         except llm.BadOutput:
             ctx = {}  # thiếu bối cảnh vẫn dịch được
@@ -205,7 +217,7 @@ def _translate(pid: str, rep: Reporter, ev: threading.Event, ids: list[int] | No
         nonlocal n
         for i, vi in got.items():
             by_id[i]["vi"] = vi
-        n += len(got)
+        n = min(len(want), n + len(got))
         db.update(pid, segments=segs)
         rep(frac, f"Đã dịch {n}/{len(want)} câu")
 
@@ -214,6 +226,13 @@ def _translate(pid: str, rep: Reporter, ev: threading.Event, ids: list[int] | No
     if failed:
         keep.append(f"LLM bỏ sót {len(failed)} câu. Bấm “Dịch câu còn thiếu” để thử lại, hoặc nhập tay.")
     db.update(pid, warnings=keep)
+    if auto and p["canvas"]["on"] and not p["canvas"]["text"].strip():
+        rep(1, "Đang viết tiêu đề")
+        try:
+            db.update(pid, canvas={**p["canvas"], "text": title.suggest({**p, "context": ctx}, ev)[0]})
+        except llm.LLMError as e:
+            log.warning("Không viết được tiêu đề: %s", e)
+            db.update(pid, warnings=[*keep, "Chưa viết được tiêu đề cho khung dọc. Hãy nhập trong thẻ Tiêu đề."])
     if auto and not failed:
         if p["voice"]["on"]:
             return "voice", {"auto": True}

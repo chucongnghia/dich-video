@@ -4,6 +4,10 @@
 @font-face { font-family: "Be Vietnam Pro"; font-weight: 500; font-display: swap; src: url("/fonts/BeVietnamPro-Medium.ttf"); }
 @font-face { font-family: "Be Vietnam Pro"; font-weight: 600; font-display: swap; src: url("/fonts/BeVietnamPro-SemiBold.ttf"); }
 @font-face { font-family: "Be Vietnam Pro"; font-weight: 700; font-display: swap; src: url("/fonts/BeVietnamPro-Bold.ttf"); }
+@font-face { font-family: "Montserrat"; font-weight: 800; font-display: swap; src: url("/fonts/Montserrat-ExtraBold.ttf"); }
+@font-face { font-family: "Anton"; font-display: swap; src: url("/fonts/Anton-Regular.ttf"); }
+@font-face { font-family: "Baloo 2"; font-weight: 800; font-display: swap; src: url("/fonts/Baloo2-ExtraBold.ttf"); }
+@font-face { font-family: "Bangers"; font-display: swap; src: url("/fonts/Bangers-Regular.ttf"); }
 
 @theme {
   --font-sans: "Be Vietnam Pro", "Noto Sans CJK SC", system-ui, sans-serif;

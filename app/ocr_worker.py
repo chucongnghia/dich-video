@@ -1,4 +1,5 @@
-"""Tiến trình con: đọc chữ trên hình, tìm logo. Dùng: python -m app.ocr_worker VIDEO OUT.json '{"duration":..}'"""
+"""Tiến trình con: đọc chữ trên hình, tìm logo. Dùng: python -m app.ocr_worker VIDEO OUT.json '{"duration":.., "mode":"auto"}'
+mode: band là chỉ đọc dải phụ đề, all là đọc mọi chữ trên hình, auto là tự chọn."""
 from __future__ import annotations
 
 import importlib.util
@@ -8,11 +9,12 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from . import detect
+from . import detect, media, scan, spots
 
 os.environ["OPENVINO_TELEMETRY_OPTOUT"] = "1"  # mặc định OpenVINO gọi về Google Analytics mỗi lần được nạp
 FPS = 8  # nhịp xem hình khi dò phụ đề; chỉ đọc chữ khi nét chữ đổi nên xem dày mà vẫn rẻ
@@ -52,6 +54,33 @@ def ocr_params() -> dict:
     return par
 
 
+def warm(par: dict) -> None:
+    """Tải model và đọc thử một dòng khi còn đúng một luồng. OpenVINO dựng bảng kiểu dữ liệu ở lần đọc đầu tiên; nếu nhiều luồng cùng đọc lần đầu
+    thì luồng đang dựng đợi khóa GIL, luồng giữ GIL lại đợi bảng dựng xong, và tiến trình kẹt mãi (đo được 3 trên 43 lần chạy)."""
+    from rapidocr import RapidOCR
+    img = np.full((96, 320, 3), 255, np.uint8)
+    cv2.putText(img, "THU 123", (24, 64), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 4, cv2.LINE_AA)
+    engine = RapidOCR(params=par)
+    engine(img)
+    engine.recognize_txt([img])  # dò không ra dòng nào thì ở trên chưa đọc, nên gọi thẳng cho chắc
+
+
+def read_all(path: str, opt: dict, par: dict, shots: list[dict], regions: list[dict], marks: list[str], tick) -> dict:
+    """Đọc mọi chữ trên hình: mỗi câu có chỗ đứng riêng. Logo nằm yên giữ nguyên khung che của lượt 1, logo trôi thì che theo đường đi của nó."""
+    vw, vh = opt["width"], opt["height"]
+    regions, marks = detect.true_marks(shots, regions, marks, vw, vh)
+    tall = sorted((h["box"][3] - h["box"][1]) * vh / max(vw, vh) for s in shots for h in s["hits"] if detect.CJK.search(h["text"]))
+    side = 22 / tall[len(tall) // 5] if tall else 960  # ảnh lúc dò chữ: chữ nhỏ cũng phải cao chừng 22 điểm ảnh
+    side = int(min(1280, max(640, side))) // 32 * 32
+    space = media.space(Path(path))
+    hd = min(vw, vh) >= 720 if space == "unknown" else space in ("bt709", "gbr") or space.startswith("bt2020")
+    segs, drift, head = spots.build(scan.run(path, opt, hd, side, par, marks, tick), marks, opt["duration"])
+    fixed = {r["label"] for r in regions if r["ranges"] is None}
+    moving = [r for r in drift if r["label"] not in fixed]
+    names = {r["label"] for r in moving}
+    return {"all": True, "segments": segs, "head": head, "regions": [r for r in regions if r["label"] not in names] + moving}
+
+
 def main() -> None:
     path, out, opt = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
     dur, vw, vh = opt["duration"], opt["width"], opt["height"]
@@ -59,7 +88,7 @@ def main() -> None:
     # Nhiều engine một luồng chạy song song nhanh gấp vài lần một engine nhiều luồng.
     workers = max(1, min(8, (os.cpu_count() or 2) * 2 // 3))
     par, local, lock, done = ocr_params(), threading.local(), threading.Lock(), [0.0]
-    RapidOCR(params=par)  # tải model một lần trước khi mở nhiều luồng
+    warm(par)
     pool = ThreadPoolExecutor(workers)
 
     def tick(x: float, msg: str) -> None:
@@ -104,8 +133,10 @@ def main() -> None:
     shots = [{"t": t, "hits": hits} for t, hits, _ in seen]
     regions, marks = detect.find_text_marks(shots, dur)
     band = detect.find_subtitle_band(shots, marks)
+    mode = opt.get("mode", "auto")
+    all_ = mode == "all" or mode == "auto" and detect.scattered(shots, band, marks, regions)
     avoid = list(regions)
-    if band:
+    if band and not all_:
         avoid.append(detect.clamp_box(0, band["y0"] - .01, 1, band["y1"] + .01))
     logos, still = detect.find_static_logo([g for *_, g in seen], avoid)
     regions += logos
@@ -113,6 +144,14 @@ def main() -> None:
         votes = [detect.dark_text(g, (r["x"] * g.shape[1], r["y"] * g.shape[0], (r["x"] + r["w"]) * g.shape[1], (r["y"] + r["h"]) * g.shape[0]))
                  for t, _, g in seen if r["ranges"] is None or any(a <= t <= b for a, b in r["ranges"])]
         r["dark"] = sum(votes) > len(votes) / 2
+
+    if all_:
+        pool.shutdown()  # bộ đọc của lượt 1 trả lại RAM trước khi mở các tiến trình quét
+        found = read_all(path, opt, par, shots, regions, marks, lambda x: tick(.65 * x, "Đang đọc mọi chữ trên hình"))
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({**found, "still": still, "band": None}, f, ensure_ascii=False)
+        tick(1, "Đọc hình xong")
+        return
 
     # Lượt 2: chỉ xem dải phụ đề, dày hơn để có mốc thời gian chuẩn.
     segs = []
@@ -189,7 +228,7 @@ def main() -> None:
         if fit:
             regions.append(detect.subtitle_region(fit))
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"segments": segs, "regions": regions, "still": still,
+        json.dump({"all": False, "segments": segs, "regions": regions, "still": still, "head": 0,
                    "band": band and [round(band["y0"], 4), round(band["y1"], 4)]}, f, ensure_ascii=False)
     tick(1, "Đọc hình xong")
 

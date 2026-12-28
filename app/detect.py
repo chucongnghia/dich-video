@@ -18,6 +18,11 @@ def norm(s: str) -> str:
     return "".join(c for c in s if c.isalnum())
 
 
+def tidy(s: str) -> str:
+    """Dấu “……” của tiếng Trung luôn rộng hai ô chữ; bộ đọc hay thấy nó thành một dãy số 8 hoặc chỉ một dấu “…”."""
+    return re.sub(r"…+|(?<=[\u3400-\u9fff，！？!?])8{2,}(?!\d)", "……", s).strip(" |_")
+
+
 def similar(a: str, b: str) -> float:
     a, b = norm(a), norm(b)
     if not a or not b:
@@ -201,6 +206,44 @@ def find_subtitle_band(frames: list[dict], marks: list[str]) -> dict | None:
     half = max(.5 - a[:, 0].min(), a[:, 2].max() - .5, .25)
     lh = float(np.median(a[:, 3] - a[:, 1]))
     return {"y0": float(y0), "y1": float(y1), "x0": max(0., .5 - half), "x1": min(1., .5 + half), "line": lh}
+
+
+def scattered(frames: list[dict], band: dict | None, marks: list[str], regions: list[dict]) -> bool:
+    """Chữ Trung nằm rải khắp hình (lời thoại trên đầu nhân vật, lời kể, bảng tên) chứ không chỉ ở một dải phụ đề?
+    Không tính watermark, kể cả những lần đọc nhầm: chữ nằm trong khung của nó."""
+    count, texts = 0, []
+    for f in frames:
+        found = []
+        for h in f["hits"]:
+            x, y = (h["box"][0] + h["box"][2]) / 2, (h["box"][1] + h["box"][3]) / 2
+            if len(CJK.findall(h["text"])) > 1 and not any(similar(h["text"], m) >= .7 for m in marks) \
+                    and not (band and band["y0"] - 1.6 * band["line"] < y < band["y1"] + 1.6 * band["line"]) \
+                    and not any(r["ranges"] is None and r["x"] < x < r["x"] + r["w"] and r["y"] < y < r["y"] + r["h"] for r in regions):
+                found.append(h["text"])
+        count += bool(found)
+        texts += [t for t in found if not any(similar(t, o) >= .6 for o in texts)]
+    return count >= .25 * len(frames) and len(texts) >= 5
+
+
+BRAND = re.compile(r"[a-z0-9@]{3}|抖音|快手|小红书|视频号|西瓜|微博|公众号|哔哩", re.I)
+
+
+def true_marks(frames: list[dict], regions: list[dict], marks: list[str], width: int, height: int) -> tuple[list[dict], list[str]]:
+    """Video có chữ khắp hình thì chữ lặp lại nhiều có khi là tiêu đề, hay bảng tên của nhân vật chính: phải dịch chứ không phải che.
+    Trả (regions, marks) chỉ còn watermark thật: chữ có tên trang mạng, chữ có mặt gần như suốt video mà không nằm yên giữa hình."""
+    keep = []
+    for m in marks:
+        at = [(i, h["box"]) for i, f in enumerate(frames) for h in f["hits"] if similar(h["text"], m) >= .75]
+        if not at:
+            continue
+        xs, ys, n = [(b[0] + b[2]) / 2 for _, b in at], [(b[1] + b[3]) / 2 for _, b in at], len(CJK.findall(m))
+        seen, still = len({i for i, _ in at}) / len(frames), max(xs) - min(xs) < .06 and max(ys) - min(ys) < .04
+        x, y, tall = statistics.median(xs), statistics.median(ys), statistics.median(b[3] - b[1] for _, b in at) * height / min(width, height)
+        title = still and n >= 4 and tall > .045 and .25 < x < .75
+        tag = not BRAND.search(m) and (seen < (.6 if still else .75) or still and n <= 6 and .15 < x < .85 and .2 < y < .95)
+        if not title and not tag:
+            keep.append(m)
+    return [r for r in regions if r["label"] == "Logo" or any(similar(r["label"], m) >= .7 for m in keep)], keep
 
 
 def rows(hits: list[tuple], line: float) -> str:
@@ -418,3 +461,15 @@ def merge_sources(ocr: list[dict], asr: list[dict]) -> list[dict]:
             a["end"] = b["start"]
     return [{"id": i + 1, "start": s["start"], "end": s["end"], "zh": s["zh"], "vi": "", "src": s["src"]}
             for i, s in enumerate(out)]
+
+
+def with_speech(seen: list[dict], asr: list[dict], duration: float) -> tuple[list[dict], bool]:
+    """Video kể chuyện bằng chữ khắp hình (seen: các câu có spot): lời nghe được chỉ để lấp chỗ trống, và chỉ khi người ta đang đọc chính những chữ đó.
+    Không trùng với chữ nào thì thường là lời bài hát nên bỏ qua. Trả (các câu, có nhiều lời nói bị bỏ qua không)."""
+    said = [s for s in seen if s["spot"]["role"] in ("talk", "tale")]
+    same = [a for a in asr if any(s["start"] - 3 < a["start"] < s["end"] + 3 and (similar(a["zh"], s["zh"]) >= .5 or norm(a["zh"]) in norm(s["zh"])) for s in said)]
+    if len(same) <= .3 * len(asr):
+        return seen, sum(a["end"] - a["start"] for a in asr) > .25 * duration
+    more = [a for a in asr if a not in same and sum(max(0, min(a["end"], s["end"]) - max(a["start"], s["start"])) for s in said) < .2 * (a["end"] - a["start"])]
+    out = sorted([*seen, *({"start": a["start"], "end": a["end"], "zh": a["zh"], "vi": "", "src": "asr"} for a in more)], key=lambda s: (s["start"], s["end"]))
+    return [{**s, "id": i} for i, s in enumerate(out, 1)], False

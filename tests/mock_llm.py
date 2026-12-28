@@ -31,7 +31,12 @@ class H(BaseHTTPRequestHandler):
         if state["calls"] == 2:
             return self.send(429, {"error": {"message": "slow down"}}, **{"Retry-After": "0.2"})
         user = body["messages"][1]["content"]
-        if "Dịch các câu sau:" not in user:
+        if "đạo diễn lồng tiếng" in body["messages"][0]["content"]:
+            n = len(user.splitlines())
+            out = {"buon": [*range(2, n + 1, 4)], "cang": [*range(3, n + 1, 4)], "vui": [*range(4, n + 1, 4)], "noi": [*range(1, n + 1, 4)]}
+        elif "viết tiêu đề cho video ngắn" in body["messages"][0]["content"]:
+            out = {"titles": [f"{t} {state['calls']}" for t in ("Ông lão *khó tính nhất* phố", "Vì sao *cả phố* sợ ông?", "Đừng vội ghét *ông lão này* 😢", "Ông muốn đi, *cả phố* không cho", "Một người lạ *đổi cả đời* ông")]}
+        elif "Dịch các câu sau:" not in user:
             out = {"summary": "Vlog du lịch, xưng mình và các bạn.", "glossary": {"李明": "Lý Minh"}}
         else:
             items = json.loads(user.split("Dịch các câu sau:\n")[1])

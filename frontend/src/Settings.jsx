@@ -10,11 +10,12 @@ export default function Settings({ settings, onChange, onClose }) {
   const [model, setModel] = useState("");
   const [url, setUrl] = useState("");
   const [asr, setAsr] = useState(settings.asr_model);
+  const [voiceKey, setVoiceKey] = useState("");
   const [models, setModels] = useState([]);
   const [busy, setBusy] = useState("");
   const [result, setResult] = useState(null);
   const prov = settings.providers.find((x) => x.id === pid);
-  const custom = pid === "custom", plan = prov.kind === "claude_code", cc = settings.claude_code;
+  const custom = pid === "custom", plan = prov.kind === "claude_code", cc = settings.claude_code, lab = settings.eleven || {};
 
   useEffect(() => { setKey(""); setModels([]); setResult(null); setModel(prov.model); setUrl(prov.base_url); }, [pid]);
 
@@ -27,11 +28,12 @@ export default function Settings({ settings, onChange, onClose }) {
     setBusy(name); setResult(null);
     try { await fn(); } catch (e) { setResult({ bad: true, text: e.message }); } finally { setBusy(""); }
   };
+  const saveVoiceKey = async (key) => { const { note, ...s } = await api.put("/api/eleven", { key }); onChange(s); setVoiceKey(""); toast(note || "Đã xóa key ElevenLabs", "ok"); };
   const canAsk = plan ? cc.logged_in : prov.has_key || key || (custom && url);
 
   return (
     <Modal title="Cài đặt" onClose={onClose}>
-      <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); run("save", async () => { await save(); toast("Đã lưu cài đặt", "ok"); onClose(); })(); }}>
+      <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); run("save", async () => { await save(); if (voiceKey.trim()) await saveVoiceKey(voiceKey); else toast("Đã lưu cài đặt", "ok"); onClose(); })(); }}>
         <Field label="Nhà cung cấp">
           <select className="field h-10" value={pid} onChange={(e) => setPid(e.target.value)}>
             {settings.providers.map((x) => <option key={x.id} value={x.id}>{x.name}{x.has_key ? " (đã có key)" : ""}</option>)}
@@ -82,6 +84,16 @@ export default function Settings({ settings, onChange, onClose }) {
             {settings.asr_models.map((m) => <option key={m} value={m}>Whisper {m}{m === "large-v3-turbo" ? " (nên dùng)" : ""}</option>)}
           </select>
         </Field>
+        <details className="rounded-xl border border-ink-700 p-4 text-sm" open={lab.has_key}>
+          <summary className="font-medium">Giọng Adam gốc của ElevenLabs <span className="font-normal text-mute">({lab.has_key ? "đã có key" : "không bắt buộc"})</span></summary>
+          <p className="mt-3 text-mute">App có sẵn giọng Adam riêng, đọc miễn phí ngay trên máy. Muốn đúng giọng Adam của ElevenLabs thì nhập API key của bạn: lời thuyết minh sẽ được gửi tới ElevenLabs và tính vào gói của bạn. Gói miễn phí của họ không cho dùng để kinh doanh.</p>
+          <input className="field mt-3 font-mono" type="password" aria-label="API key ElevenLabs" autoComplete="off" spellCheck={false} value={voiceKey} onChange={(e) => setVoiceKey(e.target.value)}
+            placeholder={lab.has_key ? `Đã lưu ${lab.key_hint}, để trống nếu không đổi` : "Dán API key vào đây rồi bấm Lưu"} />
+          <div className="mt-2 flex gap-4 text-xs">
+            <a className="inline-flex items-center gap-1 text-brand-hi hover:underline" href="https://elevenlabs.io/app/api/api-keys" target="_blank" rel="noreferrer">Lấy API key <ExternalLink className="size-3" /></a>
+            {lab.has_key && <button type="button" className="inline-flex items-center gap-1 text-mute hover:text-paper" onClick={run("eleven", () => saveVoiceKey(""))}><Trash2 className="size-3" /> Xóa key đã lưu</button>}
+          </div>
+        </details>
         <details className="rounded-xl border border-ink-700 p-4 text-sm" open={settings.cookie_sites.length > 0}>
           <summary className="font-medium">Cookie để tải từ link <span className="font-normal text-mute">({settings.cookie_sites.length ? `có ${settings.cookie_sites.length} trang` : "chỉ cần cho Douyin và trang bắt đăng nhập"})</span></summary>
           <p className="mt-3 text-mute">Mở trang đó trong trình duyệt, dùng tiện ích xuất cookie dạng <b className="font-medium text-paper">cookies.txt</b> cho riêng trang đang mở, rồi nạp file vào đây. File cookie có thể dùng để vào tài khoản của bạn, nên đừng gửi cho ai.</p>

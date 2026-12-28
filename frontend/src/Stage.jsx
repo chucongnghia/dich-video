@@ -1,29 +1,14 @@
-import { memo, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { clamp, clock } from "./api";
+import { DIM, GAP, H, RICH, SAFE, SCREENS, W, place, seat } from "./canvas";
+import { boxesAt, moveRegion } from "./cover";
+import { spoken } from "./lettering";
+import { Spots } from "./Spots";
+import { Desktop, Phone } from "./Tiktok";
+import { Veil } from "./Veil";
 
 const LINE = 1.526; // libass tính cỡ chữ theo usWinAscent+usWinDescent của font, CSS tính theo em
-
-/** Những khung [x, y, w, h] của vùng r đang che ở giây t. */
-export const boxesAt = (r, t) => {
-  if (r.span === "fit" && r.fit) return r.fit.filter((f) => t >= f[0] && t < f[1]).map((f) => f.slice(2, 6));
-  if (r.span !== "all" && r.ranges && !r.ranges.some(([a, b]) => t >= a && t <= b)) return [];
-  return [[r.x, r.y, r.w, r.h]];
-};
-/** Giây đầu tiên mà vùng r có che. */
-export const firstTime = (r) => (r.span === "fit" && r.fit?.length ? r.fit[0][0] : r.span !== "all" && r.ranges?.length ? r.ranges[0][0] : 0);
-
-function resize([x, y, w, h], corner, dx, dy, m = 0.015) {
-  if (!corner) return [clamp(x + dx, 0, 1 - w), clamp(y + dy, 0, 1 - h), w, h];
-  if (corner.includes("w")) { const nx = clamp(x + dx, 0, x + w - m); w += x - nx; x = nx; } else w = clamp(w + dx, m, 1 - x);
-  if (corner.includes("n")) { const ny = clamp(y + dy, 0, y + h - m); h += y - ny; y = ny; } else h = clamp(h + dy, m, 1 - y);
-  return [x, y, w, h];
-}
-/** Kéo khung. Khung ôm từng câu thì mọi câu dời hoặc giãn cùng một lượng. */
-function moveRegion(r, corner, dx, dy) {
-  const [x, y, w, h] = resize([r.x, r.y, r.w, r.h], corner, dx, dy);
-  const fit = r.span === "fit" && r.fit ? r.fit.map((f) => [f[0], f[1], ...resize(f.slice(2, 6), corner, dx, dy), f[6]]) : r.fit;
-  return { ...r, x, y, w, h, fit };
-}
+const DROP = 0.1305; // cũng vì hai số đó mà trong cùng một dòng, libass đặt chữ thấp hơn CSS từng này em
 
 function RegionBox({ r, box: [x, y, w, h], selected, editable, onSelect, onChange, host }) {
   const drag = (corner) => (e) => {
@@ -43,15 +28,10 @@ function RegionBox({ r, box: [x, y, w, h], selected, editable, onSelect, onChang
     onChange(moveRegion(r, "", d[0] * 0.004, d[1] * 0.004));
   };
   const line = r.kind === "subtitle" ? "border-sub" : "border-logo";
-  // Mép mờ dần như khi xuất; chạm mép hình thì không mờ ở phía đó.
-  const fade = (dir, a, b) => `linear-gradient(to ${dir}, ${a ? "transparent, #000 9%" : "#000"}, ${b ? "#000 91%, transparent" : "#000"})`;
-  const mask = `${fade("right", x > 0.002, x + w < 0.998)}, ${fade("bottom", y > 0.002, y + h < 0.998)}`;
-  const blur = `blur(${clamp(h * 28, 0.7, 2.4).toFixed(2)}cqh)`;
   return (
     <div role="button" tabIndex={editable ? 0 : -1} aria-label={`Khung che ${r.label}`} onPointerDown={drag("")} onKeyDown={nudge} onFocus={() => editable && onSelect(r.id)}
-      className={`absolute touch-none ${editable ? `cursor-move border ${line} ${selected ? "border-2" : "border-dashed"}` : "pointer-events-none"}`}
+      className={`absolute touch-none ${r.mode === "box" ? "bg-black" : ""} ${editable ? `cursor-move border ${line} ${selected ? "border-2" : "border-dashed"}` : "pointer-events-none"}`}
       style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }}>
-      <div className={`absolute inset-0 ${r.mode === "box" ? "bg-black" : ""}`} style={r.mode === "box" ? undefined : { backdropFilter: blur, maskImage: mask, maskComposite: "intersect" }} />
       {editable && selected && ["nw", "ne", "sw", "se"].map((c) => (
         <span key={c} onPointerDown={drag(c)} className={`absolute size-3 touch-none rounded-sm border border-ink-950 bg-paper ${c.includes("n") ? "-top-1.5" : "-bottom-1.5"} ${c.includes("w") ? "-left-1.5" : "-right-1.5"} ${c === "nw" || c === "se" ? "cursor-nwse-resize" : "cursor-nesw-resize"}`} />
       ))}
@@ -59,31 +39,97 @@ function RegionBox({ r, box: [x, y, w, h], selected, editable, onSelect, onChang
   );
 }
 
-export function Stage({ p, video, time, onTime, editing, sel, onSel, onRegion, raw }) {
-  const host = useRef(null);
-  const { width: w, height: h } = p.info;
-  const seg = p.segments.find((s) => time >= s.start && time < s.end);
-  const st = p.style, unit = Math.min(w, h) === w ? "cqw" : "cqh";
-  const ow = (st.outline / 1080) * 100;
+/** Nền khung dọc: hình đang chiếu phóng to, làm mờ và tối đi, giống cách ffmpeg làm lúc xuất. */
+function Backdrop({ video, c, time }) {
+  const ref = useRef(null), [n, redraw] = useState(0);
+  useEffect(() => {
+    const v = video.current, f = () => redraw((x) => x + 1), when = ["loadeddata", "seeked"];
+    when.forEach((e) => v.addEventListener(e, f));
+    return () => when.forEach((e) => v.removeEventListener(e, f));
+  }, [video]);
+  useEffect(() => {
+    const v = video.current, w = v?.videoWidth, h = v?.videoHeight * (1 - (c.cut_top + c.cut_bottom) / 100);
+    if (!w) return;
+    const k = Math.min(w / 9, h / 16), g = ref.current.getContext("2d"), from = [(w - 9 * k) / 2, (v.videoHeight * c.cut_top) / 100 + (h - 16 * k) / 2, 9 * k, 16 * k];
+    g.drawImage(v, ...from, 0, 0, 54, 96); // lót rộng ra ngoài mép khung, để làm mờ xong mép không bị tối
+    g.drawImage(v, ...from, 4.5, 8, 45, 80);
+  }, [time, n, c.cut_top, c.cut_bottom, video]);
+  return <canvas ref={ref} width={54} height={96} className="absolute -top-[10%] -left-[10%] size-[120%]" style={{ filter: `blur(4.4cqw) brightness(${DIM}) saturate(${RICH})` }} />;
+}
+
+/** Địa chỉ ảnh tiêu đề do máy chủ vẽ. Vẽ xong ảnh mới thì mới thay ảnh cũ, để đang gõ không bị chớp. */
+function useTitle(c) {
+  const want = c?.text.trim() ? `/api/title.png?c=${encodeURIComponent(JSON.stringify(Object.fromEntries(["text", "font", "size", "color", "accent", "edge", "box"].map((k) => [k, c[k]]))))}` : "";
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    if (!want) return setSrc("");
+    let on = true;
+    const t = setTimeout(() => { const im = new Image(); im.onload = () => on && setSrc(want); im.onerror = () => on && setSrc(""); im.src = want; }, src ? 60 : 0);
+    return () => { on = false; clearTimeout(t); };
+  }, [want]);
+  return src;
+}
+
+/** view: "" là chỉ hiện video, "phone" và "pc" là đặt trong màn hình TikTok. onCanvas: đang mở thẻ Tiêu đề thì kéo được tiêu đề lên xuống.
+    onSpot: kéo được chữ Việt trên hình; pick: câu vừa bấm vào. */
+export function Stage({ p, frame, video, time, onTime, editing, sel, onSel, onRegion, raw, view, onCanvas, pick, onPick, onSpot }) {
+  const host = useRef(null), sky = useRef(null);
+  const { width: w, height: h } = p.info, st = p.style;
+  const c = p.canvas?.on && !raw && !editing ? p.canvas : null, title = useTitle(c);
+  const [cw, ch] = c ? [W, H] : [w, h]; // cỡ của cả khung hình
+  const [x, y, vw, vh] = c ? place(c, w, h) : [0, 0, w, h], keep = c ? 100 - c.cut_top - c.cut_bottom : 100;
+  const read = p.voice.subs || !p.voice.on; // có thuyết minh mà chọn không hiện phụ đề thì chỉ còn tiêu đề và bảng tên
+  const seg = read && p.segments.find((s) => !s.spot && time >= s.start && time < s.end);
+  const unit = Math.min(cw, ch) === cw ? "cqw" : "cqh", ow = (st.outline / 1080) * 100;
+  const low = c ? y + Math.min(0.985 * vh, (Math.max(0, st.y - c.cut_top) / keep) * vh) : (h * st.y) / 100; // mép dưới của phụ đề, tính như app/render.py
+  const line = c?.subs === "below" ? { top: `${(Math.min(y + vh + GAP, H - 2.5 * (st.size / 100) * W) / H) * 100}%` } : { bottom: `${(1 - low / ch) * 100}%` };
+  const [pw, ph] = SCREENS[view] || [cw, ch], [sx, sy, sw, sh] = view ? seat(view, cw / ch) : [0, 0, cw, ch];
+  const box = (l, t, a, b, pw, ph) => ({ left: `${(l / pw) * 100}%`, top: `${(t / ph) * 100}%`, width: `${(a / pw) * 100}%`, height: `${(b / ph) * 100}%` });
   const tick = (e) => {
     const v = e.target, cut = !v.paused && p.cuts.find(([a, b]) => v.currentTime >= a && v.currentTime < b - 0.05);
     if (cut) { if (cut[1] >= v.duration - 0.1) v.pause(); else v.currentTime = cut[1]; }
     onTime(v.currentTime);
   };
+  const lift = (e) => { // kéo tiêu đề trong khoảng trống phía trên hình
+    const el = e.currentTarget, from = e.clientY, pos = c.pos, room = sky.current.clientHeight - el.clientHeight;
+    if (room <= 0) return;
+    e.preventDefault(); el.setPointerCapture(e.pointerId);
+    const move = (ev) => onCanvas({ pos: Math.round(clamp(pos + ((ev.clientY - from) / room) * 100, 0, 100)) }, "canvas:pos");
+    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); };
+    el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  };
+  const caption = (p.canvas?.text || p.name).replaceAll("*", "").replace(/\s+/g, " ").trim();
+  // Bo góc màn hình bằng clipPath: dùng borderRadius thì Chrome vẽ hỏng những khung che nằm bên trong.
   return (
-    <div className="flex justify-center rounded-xl bg-black [--tall:58dvh] lg:[--tall:max(20rem,calc(100dvh-12.5rem))]">
-      <div ref={host} className="relative overflow-hidden" style={{ containerType: "size", aspectRatio: `${w}/${h}`, width: `min(100%, calc(var(--tall) * ${w / h}))` }}>
-        <video ref={video} src={`/api/projects/${p.id}/video${p.has_proxy ? "?proxy" : ""}`} className="absolute inset-0 size-full" preload="auto" playsInline
-          onTimeUpdate={tick} onSeeked={tick} onClick={(e) => (e.target.paused ? e.target.play() : e.target.pause())} />
-        {!raw && p.regions.filter((r) => r.enabled).flatMap((r) => boxesAt(r, time).map((box, i) => (
-          <RegionBox key={`${r.id}-${i}`} r={r} box={box} host={host} editable={editing} selected={sel === r.id} onSelect={onSel} onChange={onRegion} />
-        )))}
-        {!raw && seg?.vi && (p.voice.subs || !p.voice.on) && (
-          <div className="pointer-events-none absolute inset-x-[5%] text-center" style={{ bottom: `${100 - st.y}%`, fontSize: `${st.size / LINE}${unit}`, lineHeight: LINE, color: st.color, fontWeight: st.bold ? 700 : 400, textWrap: "balance", whiteSpace: "pre-line" }}>
-            <span style={st.box ? { background: `${st.outline_color}bf`, boxDecorationBreak: "clone", WebkitBoxDecorationBreak: "clone", padding: "0 .3em" }
-              : { WebkitTextStroke: `${ow * 2}${unit} ${st.outline_color}`, paintOrder: "stroke fill" }}>{seg.vi}</span>
+    <div ref={frame} className="flex items-center justify-center rounded-xl bg-black [--tall:58dvh] lg:[--tall:max(20rem,calc(100dvh-12.5rem))] [&:fullscreen]:[--tall:100dvh]">
+      <div className={`relative overflow-hidden ${view === "pc" ? "rounded-xl bg-white" : ""}`} style={{ containerType: "size", aspectRatio: `${pw}/${ph}`, width: `min(100%, calc(var(--tall) * ${pw / ph}))`, clipPath: view === "phone" ? "inset(0 round 11.5% / 5.3%)" : undefined }}>
+        <div className="absolute overflow-hidden bg-black" style={{ ...box(sx, sy, sw, sh, pw, ph), containerType: "size", clipPath: view === "pc" ? "inset(0 round 1.11cqw)" : undefined, background: c && c.back !== "blur" ? c.back : undefined }}>
+          {c?.back === "blur" && <Backdrop video={video} c={c} time={time} />}
+          <div className="absolute overflow-hidden" style={box(x, y, vw, vh, cw, ch)}>
+            <div ref={host} className="absolute inset-x-0" style={{ containerType: "size", top: `${c ? (-c.cut_top / keep) * 100 : 0}%`, height: `${10000 / keep}%` }}>
+              <video ref={video} src={`/api/projects/${p.id}/video${p.has_proxy ? "?proxy" : ""}`} className="absolute inset-0 size-full" preload="auto" playsInline
+                onTimeUpdate={tick} onSeeked={tick} onClick={(e) => (e.target.paused ? e.target.play() : e.target.pause())} />
+              {!raw && <Veil p={p} video={video} />}
+              {!raw && p.regions.filter((r) => r.enabled && (editing || r.mode === "box")).flatMap((r) => boxesAt(r, time).map((b, i) => (
+                <RegionBox key={`${r.id}-${i}`} r={r} box={b} host={host} editable={editing} selected={sel === r.id} onSelect={onSel} onChange={onRegion} />
+              )))}
+              {!raw && <Spots segments={read ? p.segments : p.segments.filter((s) => !spoken(s))} style={st} info={p.info} time={time} pick={pick} onPick={onPick} onChange={onSpot} />}
+            </div>
           </div>
-        )}
+          {c && title && <div ref={sky} className="pointer-events-none absolute inset-x-0 top-0 flex flex-col" style={{ height: `${(Math.max(0, y) / H) * 100}%` }}>
+            <span style={{ flexGrow: c.pos }} />
+            <img src={title} alt={caption} draggable={false} onPointerDown={onCanvas ? lift : undefined} className={`w-full shrink-0 ${onCanvas ? "pointer-events-auto cursor-ns-resize touch-none" : ""}`} />
+            <span style={{ flexGrow: 100 - c.pos }} />
+          </div>}
+          {!raw && seg?.vi && (
+            <div className="pointer-events-none absolute text-center" style={{ ...line, insetInline: c ? `${(1 - SAFE) * 50}%` : "5%", fontSize: `${st.size / LINE}${unit}`, lineHeight: LINE, translate: `0 ${DROP}em`, color: st.color, fontWeight: st.bold ? 700 : 400, textWrap: "balance", whiteSpace: "pre-line" }}>
+              <span style={st.box ? { background: `${st.outline_color}bf`, boxDecorationBreak: "clone", WebkitBoxDecorationBreak: "clone", padding: "0 .3em" }
+                : { WebkitTextStroke: `${ow * 2}${unit} ${st.outline_color}`, paintOrder: "stroke fill" }}>{seg.vi}</span>
+            </div>
+          )}
+        </div>
+        {view === "phone" && <Phone caption={caption} seat={[sx, sy, sw, sh]} wide={cw > ch} />}
+        {view === "pc" && <Desktop caption={caption} seat={[sx, sy, sw, sh]} />}
       </div>
     </div>
   );
@@ -93,7 +139,7 @@ const pct = (v, d) => `${(v / d) * 100}%`;
 /** Phần không đổi khi video chạy; tách riêng để không vẽ lại cả nghìn vạch 60 lần mỗi giây. */
 const Marks = memo(function Marks({ segments, cuts, d }) {
   return <>
-    {segments.map((s) => <span key={s.id} className={`absolute top-2 bottom-2 rounded-[2px] ${s.vi ? "bg-ink-600" : "bg-logo/70"}`} style={{ left: pct(s.start, d), width: `max(1px, calc(${pct(s.end - s.start, d)} - 1px))` }} />)}
+    {segments.filter(spoken).map((s) => <span key={s.id} className={`absolute top-2 bottom-2 rounded-[2px] ${s.vi ? "bg-ink-600" : "bg-logo/70"}`} style={{ left: pct(s.start, d), width: `max(1px, calc(${pct(s.end - s.start, d)} - 1px))` }} />)}
     {cuts.map(([a, b], i) => <span key={i} className="absolute inset-y-0 bg-[repeating-linear-gradient(135deg,var(--color-brand)_0_3px,transparent_3px_8px)] bg-ink-950/80" style={{ left: pct(a, d), width: pct(b - a, d) }} />)}
   </>;
 });

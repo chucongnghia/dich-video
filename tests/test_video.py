@@ -1,4 +1,6 @@
 """Những phần chạy ffmpeg thật: xuất video, che, tách tiếng, kích thước lạ."""
+import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -63,7 +65,7 @@ def shot(data):
         shutil.copy(src, d / f"source{src.suffix}")
         out = d / "o.jpg"
         out.unlink(missing_ok=True)
-        render.preview({"info": media.probe(src), "source": f"source{src.suffix}", "segments": [], "style": db.DEFAULT_STYLE, "voice": config.DEFAULT_VOICE, "cuts": [],
+        render.preview({"info": media.probe(src), "source": f"source{src.suffix}", "segments": [], "style": db.DEFAULT_STYLE, "voice": config.DEFAULT_VOICE, "music": config.DEFAULT_MUSIC, "canvas": config.DEFAULT_CANVAS, "rate": 1, "cuts": [],
                         "regions": regions}, d, t, out)
         assert not list(d.glob("*.ass"))
         return cv2.imread(str(out)).astype(int)
@@ -116,7 +118,7 @@ def test_non_square_pixels_and_odd_sizes(data, tmp_path):
         d = config.PROJECTS / name.split(".")[0]
         d.mkdir(parents=True)
         shutil.copy(tmp_path / name, d / name)
-        p = {"info": info, "source": name, "segments": [seg(1, 0, 1)], "style": db.DEFAULT_STYLE, "voice": config.DEFAULT_VOICE, "cuts": [], "regions": [region()]}
+        p = {"info": info, "source": name, "segments": [seg(1, 0, 1)], "style": db.DEFAULT_STYLE, "voice": config.DEFAULT_VOICE, "music": config.DEFAULT_MUSIC, "canvas": config.DEFAULT_CANVAS, "rate": 1, "cuts": [], "regions": [region()]}
         render.render(p, d, lambda *_: None, threading.Event())
         media.make_thumb(d / name, d / "thumb.jpg", info)
         out = media.probe(d / "output.mp4")
@@ -155,6 +157,31 @@ import time; RapidOCR(params=ocr_params()); time.sleep(.5)
 assert not calls, calls
 """
     subprocess.run([sys.executable, "-c", code], check=True, cwd=config.ROOT)
+
+
+@pytest.mark.skipif(not importlib.util.find_spec("openvino"), reason="máy không có OpenVINO")
+def test_first_reads_at_the_same_moment_do_not_lock_up(clip, tmp_path):
+    """Các luồng đọc chữ lần đầu tiên cùng một lúc từng làm bộ đọc kẹt mãi, app đứng ở 0%. Ở đây ép chúng tới cùng lúc nên lỗi cũ lần nào cũng lộ ra."""
+    code = """
+import os, sys, threading
+from app import ocr_worker
+from rapidocr.inference_engine.openvino.main import OpenVINOInferSession as Session
+real, gate, mine = Session.__call__, threading.Barrier(max(1, min(8, (os.cpu_count() or 2) * 2 // 3))), threading.local()
+def read(self, x):
+    if threading.current_thread() is not threading.main_thread() and not hasattr(mine, "came"):
+        mine.came = True
+        try:
+            gate.wait(8)
+        except threading.BrokenBarrierError:
+            pass
+    return real(self, x)
+Session.__call__ = read
+sys.setswitchinterval(1e-6)  # đổi luồng liên tục thì khoảnh khắc kẹt nhau lần nào cũng tới
+ocr_worker.main()
+"""
+    out = tmp_path / "out.json"
+    subprocess.run([sys.executable, "-c", code, str(clip), str(out), json.dumps({**media.probe(clip), "mode": "band"})], cwd=config.ROOT, check=True, capture_output=True, timeout=40)
+    assert json.loads(out.read_text("utf-8"))["all"] is False
 
 
 def test_cancel_kills_process():

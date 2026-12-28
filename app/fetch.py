@@ -103,8 +103,8 @@ def _explain(err: str, url: str) -> str:
     return f"Không tải được video: {(m.group(1) if m else err)[:200]} {alt}"
 
 
-def download(url: str, folder: Path, progress, cancel: threading.Event) -> tuple[Path, str]:
-    """Tải vào folder/source.*, trả (file, tiêu đề)."""
+def download(url: str, folder: Path, progress, cancel: threading.Event | None, sound: bool = False) -> tuple[Path, str]:
+    """Tải vào folder/source.*, trả (file, tiêu đề). sound: chỉ cần phần tiếng."""
     for f in folder.glob("source.*"):  # phần dở của lần trước
         f.unlink()
     found = {"title": "", "part": -1, "last": 1.0}
@@ -123,7 +123,7 @@ def download(url: str, folder: Path, progress, cancel: threading.Event) -> tuple
     limit = int(shutil.disk_usage(config.DATA).free * .5)
     cmd = [sys.executable, "-m", "yt_dlp", "--no-config", "--no-playlist", "--playlist-items", "1", "--newline",
            "--progress", "--no-mtime", "--socket-timeout", "20", "--retries", "5", "--max-filesize", str(limit),
-           "--match-filters", "!is_live", "-S", "res:1080,vcodec:h264,acodec:aac", "--merge-output-format", "mp4/mkv",
+           "--match-filters", "!is_live", *(["-f", "ba/b"] if sound else ["-S", "res:1080,vcodec:h264,acodec:aac", "--merge-output-format", "mp4/mkv"]),
            "--no-simulate", "--print", "before_dl:TITLE %(title)s", "--progress-template",
            "download:DL %(progress.downloaded_bytes)s %(progress.total_bytes,progress.total_bytes_estimate)s",
            "-o", "source.%(ext)s"]

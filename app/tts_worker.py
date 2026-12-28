@@ -13,7 +13,7 @@ import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unicodedata import normalize
+from unicodedata import combining, normalize
 
 import numpy as np
 
@@ -23,8 +23,16 @@ RATE, HOP = 44100, 3072  # một khung của mô hình là 3072 mẫu, gần 70 
 STEPS = 8  # nghe lại 70 câu phim: 8 bước đúng ngang 32 bước
 SPARE = .12  # giây cộng thêm để chữ cuối không bị cụt khi đọc nhanh
 SHORT = {1: 2., 2: 1.7, 3: 1.4}  # số tiếng → tốc độ ít nhất: câu ngắn mà thừa thời gian thì mô hình đọc lặp ("vâng vâng") hoặc im
-CALM = 1.05  # mô hình đọc chậm hơn nhịp này thì hay nói lặp, nuốt chữ; cần chậm hơn thì đọc ở nhịp này rồi giãn tiếng ra
+CALM, RUSH = 1.05, 1.85  # mô hình đọc chậm hơn 1,05 thì hay nói lặp, nhanh hơn 1,85 thì ríu chữ; ngoài khoảng này thì đọc ở mức đó rồi giãn hay rút tiếng
 LOUD = .05  # mọi câu cùng độ to này (RMS), đủ nhỏ để không bao giờ chạm trần
+WARM = ((60, 1.5), (300, 1.5), (500, 0), (800, -4), (1300, -4), (2500, -5), (4000, -3.5), (6000, -1), (9000, 0))  # Hz, dB: bớt dải gắt cho tiếng ấm và mềm
+FIRM = ((60, 1), (140, 2), (350, -2), (700, 1.5), (1500, 3), (3000, .5), (5000, 4), (9000, 6), (15000, 4))  # bớt ù, thêm nét cho giọng nam trầm nghe chắc và rõ
+
+# Câu dưới 9 chữ mà đọc một mình thì mô hình lên giọng cao hơn 3 nửa cung và đổi cả chất giọng. Đọc liền câu này theo sau thì nó giữ
+# giọng kể như trong đoạn văn dài. Câu này không ai nghe thấy: tiếng của nó bị cắt bỏ ở chỗ nghỉ giữa hai câu.
+TAIL, ALONE = "chiếc điện thoại gập này có màn hình rất lớn và pin dùng được lâu.", 9
+
+LOOK, HEAD = "/model/main_blocks.15/attn/Softmax", 6  # chỗ này trong mô hình cho biết nó đang nhìn vào chữ cái nào để đọc
 
 
 def emit(p: float, msg: str) -> None:
@@ -68,7 +76,11 @@ def spoken(text: str) -> str:
     from sea_g2p import Normalizer
     global _norm
     _norm = globals().get("_norm") or Normalizer()
-    return re.sub(r"</?en>", "", _norm.normalize(text))
+    out = re.sub(r"</?en>", "", _norm.normalize(text))
+    # Tên nước ngoài bị bộ này viết thường và tách rời: "iPhone" thành "i phone", "AI" thành "a i", đọc lên là "i phôn", "a a". Trả lại cách viết gốc.
+    for w in sorted(set(re.findall(r"\b[A-Za-z]{2,}\b", text)), key=lambda w: -sum(map(str.isupper, w))):
+        out = re.sub(rf"\b{' ?'.join(w.lower())}\b", lambda m: w if " " in m[0] else m[0], out)
+    return out
 
 
 def pieces(text: str, size: int = 240) -> list[str]:
@@ -91,7 +103,7 @@ def tidy(pcm: np.ndarray) -> np.ndarray:
     size = RATE // 100
     k = len(pcm) // size
     rms = np.sqrt((pcm[:k * size].reshape(k, size) ** 2).mean(1))
-    on = np.flatnonzero(rms > max(.004, .02 * rms.max()))
+    on = np.flatnonzero(rms > max(.004, .02 * rms.max(initial=0)))
     if not len(on):
         return np.zeros(0, np.float32)
     pcm = pcm[max(0, on[0] - 2) * size:(on[-1] + 7) * size]
@@ -101,14 +113,34 @@ def tidy(pcm: np.ndarray) -> np.ndarray:
     return pcm
 
 
+def tone(pcm: np.ndarray, curve: tuple) -> np.ndarray:
+    """Tăng giảm từng dải tần theo curve: ((Hz, dB), ...)."""
+    if not len(pcm):
+        return pcm
+    gain = np.interp(np.fft.rfftfreq(len(pcm), 1 / RATE), *zip(*curve))
+    return np.fft.irfft(np.fft.rfft(pcm) * 10 ** (gain / 20), len(pcm)).astype(np.float32)
+
+
+def twice(path: list[int]) -> bool:
+    """Có tiếng nào bị đọc lặp không ("sách giáo khoa khoa"): đã đọc tới chữ cái sau mà còn quay lại chữ cái trước.
+    Thử 656 câu: bắt đúng cả 4 câu lặp, không báo nhầm câu nào."""
+    return bool(len(path)) and int((np.maximum.accumulate(path) - path).max()) > 1
+
+
+def skipped(path: list[int], letters: str) -> bool:
+    """Có tiếng nào bị nuốt mất không ("cháu gái bà lớn" thành "cháu gái lớn"): mô hình không nhìn vào chữ cái nào của tiếng đó.
+    Thử 2.552 tiếng: bắt đúng cả 2 tiếng bị nuốt, không báo nhầm tiếng nào."""
+    return any(set(path).isdisjoint(range(*w.span())) for w in re.finditer(r"\S*[^\W\d_]\S*", letters))
+
+
 def calm(speed: float, up: float = 1.) -> float:
     """Nhịp mô hình phải đọc để tiếng ra đúng tốc độ speed sau khi đã nâng giọng lên up lần."""
-    return max(speed / up, CALM)
+    return min(max(speed / up, CALM), RUSH)
 
 
 def stretch(pcm: np.ndarray, by: float) -> np.ndarray:
-    """Kéo dài tiếng nói mà giữ nguyên cao độ: chép từng mẩu 24 ms, mẩu sau dời tới chỗ khớp sóng nhất với phần nối tiếp của mẩu trước."""
-    if by < 1.01 or not len(pcm):
+    """Kéo dài (hoặc rút ngắn) tiếng nói mà giữ nguyên cao độ: chép từng mẩu 24 ms, mẩu sau dời tới chỗ khớp sóng nhất với phần nối tiếp của mẩu trước."""
+    if abs(by - 1) < .01 or not len(pcm):
         return pcm
     hop, seek = RATE * 12 // 1000, RATE * 7 // 1000
     size, n = 2 * hop, round(len(pcm) * by)
@@ -132,6 +164,35 @@ def shrink(pcm: np.ndarray, by: float) -> np.ndarray:
     return (np.fft.irfft(np.fft.rfft(pcm)[:n // 2 + 1], n) * (n / len(pcm))).astype(np.float32)
 
 
+def soften(pcm: np.ndarray, by: float) -> np.ndarray:
+    """Giọng vừa bị shrink hạ xuống by lần thì cộng hưởng của ống giọng cũng tụt theo, nghe già đi: kéo cộng hưởng về chỗ cũ rồi làm ấm tiếng."""
+    size, hop, n = 2048, 512, len(pcm)
+    win, bins = np.hanning(size + 1)[:size], np.arange(size // 2 + 1)
+    x = np.pad(pcm, (size, 2 * size))
+    spec = np.fft.rfft(np.lib.stride_tricks.sliding_window_view(x, size)[::hop] * win)
+    log = top = np.log(np.abs(spec) + 1e-6)
+    quef = np.minimum(np.arange(size), size - np.arange(size)) / (.0035 * RATE)  # 3,5 ms: đủ mịn để thấy cộng hưởng mà chưa lẫn cao độ
+    lift = np.cos(np.pi / 2 * quef.clip(0, 1)) ** 2
+    for _ in range(4):  # đường bao của phổ, vài vòng thì ôm sát đỉnh các hài
+        env = np.fft.rfft(np.fft.irfft(top) * lift).real
+        top = np.maximum(log, env)
+    # Đường bao ước lượng bao giờ cũng tù hơn thật nên bù đúng by lần thì thiếu; mũ 1,4 đưa F2-F4 về cách chỗ cũ dưới 3%.
+    gain = np.stack([np.interp(bins * by ** 1.4, bins, e) for e in env]) - env
+    gain += np.interp(bins * RATE / size, *zip(*WARM)) * np.log(10) / 20
+    out = np.zeros(len(x))
+    for i, part in enumerate(np.fft.irfft(spec * np.exp(gain.clip(-2, 2))) * win):
+        out[i * hop:i * hop + size] += part
+    return (out[size:size + n] / 1.5).astype(np.float32)
+
+
+def save(f: Path, pcm: np.ndarray) -> None:
+    tmp = f.with_suffix(".tmp")
+    with wave.open(str(tmp), "wb") as w:
+        w.setparams((1, 2, RATE, 0, "NONE", ""))
+        w.writeframes((pcm * 32767).astype("<i2").tobytes())
+    tmp.replace(f)  # có file .wav là chắc chắn đã đọc xong
+
+
 class Reader:
     def __init__(self, home: Path, nets: tuple = NETS):
         import openvino as ov
@@ -140,7 +201,12 @@ class Reader:
         conf = {"PERFORMANCE_HINT": "LATENCY", "NUM_STREAMS": "1", "INFERENCE_NUM_THREADS": "2",
                 "INFERENCE_PRECISION_HINT": "f32", "ENABLE_CPU_PINNING": "NO"}
         core = ov.Core()
-        self.net = {k: core.compile_model(home / f"{k}.xml", "CPU", conf).create_infer_request() for k in nets}
+        self.net = {}
+        for k in nets:
+            net = core.read_model(home / f"{k}.xml")
+            if k == "vector_estimator":
+                net.add_outputs(next(op.output(0) for op in net.get_ops() if op.get_friendly_name() == LOOK))
+            self.net[k] = core.compile_model(net, "CPU", conf).create_infer_request()
         self.index = json.loads((home / "unicode_indexer.json").read_text("utf-8"))
         self.home, self.styles = home, {}
 
@@ -156,23 +222,25 @@ class Reader:
             self.styles[key] = tuple(sum(np.float32(w) * np.asarray(d[k]["data"], np.float32).reshape(d[k]["dims"]) for w, d in raw) for k in ("style_ttl", "style_dp"))
         return self.styles[key]
 
+    def _letters(self, text: str) -> str:
+        return "".join(c for c in normalize("NFKD", text) if ord(c) < len(self.index) and self.index[ord(c)] >= 0)
+
     def _encode(self, text: str) -> tuple[np.ndarray, np.ndarray]:
-        ids = [self.index[ord(c)] for c in f"<vi>{normalize('NFKD', text)}</vi>" if ord(c) < len(self.index)]
-        ids = [i for i in ids if i >= 0]
+        ids = [self.index[ord(c)] for c in f"<vi>{self._letters(text)}</vi>"]
         n = _up(len(ids), 32)  # làm tròn độ dài: ít cỡ khác nhau thì OpenVINO đỡ phải dựng lại
         return np.array([ids + [0] * (n - len(ids))], np.int64), (np.arange(n) < len(ids)).astype(np.float32)[None, None]
 
-    def length(self, text: str, voice: dict) -> float:
-        out = 0.
-        for part in pieces(spoken(text)):
-            ids, mask = self._encode(part)
-            out += float(self._run("duration_predictor", text_ids=ids, style_dp=self._style(voice)[1], text_mask=mask)[0])
-        return out
-
-    def _wave(self, text: str, voice: dict, speed: float, seed: int) -> np.ndarray:
-        ttl, dp = self._style(voice)
+    def _sec(self, text: str, voice: dict) -> float:
         ids, mask = self._encode(text)
-        sec = float(self._run("duration_predictor", text_ids=ids, style_dp=dp, text_mask=mask)[0]) / speed + SPARE
+        return float(self._run("duration_predictor", text_ids=ids, style_dp=self._style(voice)[1], text_mask=mask)[0])
+
+    def length(self, text: str, voice: dict) -> float:
+        return sum(self._sec(part, voice) for part in pieces(spoken(text)))
+
+    def _wave(self, text: str, voice: dict, speed: float, seed: int) -> tuple[np.ndarray, list[int]]:
+        """(tiếng, ở từng khung tiếng thì đang đọc chữ cái thứ mấy)."""
+        ttl, (ids, mask), letters = self._style(voice)[0], self._encode(text), self._letters(text)
+        sec = self._sec(text, voice) / speed + SPARE
         emb = self._run("text_encoder", text_ids=ids, style_ttl=ttl, text_mask=mask)
         n = _up(round(sec * RATE), HOP) // HOP
         m = _up(n + 1, 16)  # luôn có khung đệm ở cuối, thiếu nó thì cuối câu có tiếng rè
@@ -181,18 +249,47 @@ class Reader:
         for i in range(STEPS):
             x = self._run("vector_estimator", noisy_latent=x, text_emb=emb, style_ttl=ttl, text_mask=mask, latent_mask=real,
                           current_step=np.array([i], np.float32), total_step=np.array([STEPS], np.float32))
-        return self._run("vocoder", latent=x)[0, :n * HOP]
+            if i == STEPS - 2:
+                look = self.net["vector_estimator"].get_output_tensor(1).data[HEAD, 0, :n, 4:4 + len(letters)]  # bỏ <vi> và </vi>
+                path = [int(k) for k, sure in zip(look.argmax(1), look.max(1)) if sure > .12 and (letters[k].isalpha() or combining(letters[k]))]
+        return self._run("vocoder", latent=x)[0, :n * HOP], path
 
-    def read(self, text: str, voice: dict, speed: float, up: float = 1.) -> np.ndarray:
+    def _before_tail(self, text: str, voice: dict, speed: float, seed: int) -> tuple[np.ndarray, list[int]]:
+        """Đọc text liền với TAIL rồi trả về riêng phần của text. Trả rỗng nếu không thấy chỗ nghỉ giữa hai câu."""
+        # Câu còn nói tiếp kết bằng dấu hai chấm: giọng vẫn treo như dấu phẩy mà chỗ nghỉ đủ dài để cắt (dấu phẩy chỉ nghỉ 0,06 giây).
+        text = text if text[-1] in ".!?…" else text.rstrip(" ,;:") + ":"
+        both, size = f"{text} {TAIL}", RATE // 100
+        pcm, path = self._wave(both, voice, speed, seed)
+        rms = np.sqrt((pcm[:len(pcm) // size * size].reshape(-1, size) ** 2).mean(1))
+        quiet = np.flatnonzero(np.diff(np.r_[0, rms < .03 * np.percentile(rms, 95), 0])).reshape(-1, 2)  # đầu và cuối từng khoảng lặng
+        due = (self._sec(both, voice) - self._sec(TAIL, voice)) / speed * 100  # chỗ nghỉ phải ở quanh đây
+        near = [(b - a - abs((a + b) / 2 - due) / 4, (a + b) // 2) for a, b in quiet if b - a > 5 and abs((a + b) / 2 - due) < 100]
+        return pcm[:max(near)[1] * size] if near else pcm[:0], [k for k in path if k < len(self._letters(text))]
+
+    def _part(self, text: str, voice: dict, pace: float, up: float) -> np.ndarray:
+        n, spare, letters = len(text.split()), None, self._letters(text)
+        ways = [lambda seed: self._wave(text, voice, max(pace, SHORT.get(n, 0)), seed)]
+        if up < 1 and n < ALONE:  # 1-3 chữ mà theo đúng nhịp của cả đoạn thì lướt quá nhanh, nghe không ra chữ
+            ways.insert(0, lambda seed: self._before_tail(text, voice, max(CALM, pace * .85) if n < 4 else pace, seed))
+        for way in ways:
+            for seed in range(1, 5):  # hiếm khi ra im lặng, đọc lặp hay nuốt mất một tiếng, đọc lại với nhiễu khác là được
+                pcm, path = way(seed)
+                if np.abs(pcm).max(initial=0) > .15:
+                    if not twice(path) and not skipped(path, letters):
+                        return pcm
+                    spare = pcm if spare is None else spare
+        return pcm if spare is None else spare
+
+    def read(self, text: str, voice: dict, speed: float, up: float = 1., firm: bool = False) -> np.ndarray:
         out, pace = [], calm(speed, up)
         for part in pieces(spoken(text)):
-            v = max(pace, SHORT.get(len(part.split()), 0))
-            for seed in range(1, 5):  # hiếm khi ra im lặng, đọc lại với nhiễu khác là được
-                pcm = self._wave(part, voice, v, seed)
-                if np.abs(pcm).max() > .15:
-                    break
+            pcm = self._part(part, voice, pace, up)
             out += [np.zeros(RATE // 7, np.float32), pcm] if out else [pcm]
-        return shrink(stretch(tidy(np.concatenate(out)), pace * up / speed), up) if out else np.zeros(0, np.float32)
+        if not out:
+            return np.zeros(0, np.float32)
+        pcm = np.concatenate(out)
+        pcm = shrink(stretch(tidy(tone(pcm, FIRM) if firm else pcm), pace * up / speed), up)
+        return soften(pcm, up) if up < 1 else pcm
 
 
 def main() -> None:
@@ -209,12 +306,7 @@ def main() -> None:
         return
     r, total, done = Reader(home), sum(len(row["text"]) for row in rows), 0
     for row in rows:
-        pcm = r.read(row["text"], row["voice"], row["speed"], row["up"])
-        tmp = Path(out) / f"{row['key']}.tmp"
-        with wave.open(str(tmp), "wb") as w:
-            w.setparams((1, 2, RATE, 0, "NONE", ""))
-            w.writeframes((pcm * 32767).astype("<i2").tobytes())
-        tmp.replace(tmp.with_suffix(".wav"))  # có file .wav là chắc chắn đã đọc xong
+        save(Path(out) / f"{row['key']}.wav", r.read(row["text"], row["voice"], row["speed"], row["up"], row.get("firm", False)))
         done += len(row["text"])
         emit(done / total, "Đang đọc")
 
