@@ -39,14 +39,15 @@ PROVIDERS: dict[str, dict] = {
 }
 ASR_MODELS = ["large-v3-turbo", "medium", "small"]
 VOICES = {"ngoc_huyen": ("Ngọc Huyền", "nữ, trầm ấm"), "quynh_nhu": ("Quỳnh Như", "nữ"), "be_miu": ("Miu", "thiếu nữ"),
-          "adam": ("Adam", "nam trầm, giàu cảm xúc"), "adam_goc": ("Adam ElevenLabs", "bản gốc, tính vào gói của bạn")}
+          "adam": ("Adam", "nam trầm, giàu cảm xúc")}
 KIDS = {"be_miu": ({"quynh_nhu": 1}, 1.18)}  # pha từ những giọng nào, rồi thu nhỏ ống giọng đi mấy lần (cao độ cũng lên theo)
 SOFT = {"ngoc_huyen": .94}  # được hạ xuống từng này lần rồi làm ấm (tts_worker.soften)
 # Adam đổi sắc thái theo cảm xúc của từng câu (app/mood.py): pha từ những giọng nào, nhịp nhanh chậm so với tốc độ đã chọn. Bốn bản pha
 # này nghe vẫn là một người; pha lệch hơn nữa thì thành người khác. Đổi số ở SOFT hay MOODS thì video cũ dùng giọng đó tự đọc lại.
 MOODS = {"adam": {"": ({"gia_bao": .5, "quang_huy": .5}, 1), "buồn": ({"gia_bao": .35, "quang_huy": .35, "huu_dat": .3}, .93),
                   "căng": ({"quang_huy": .55, "huu_dat": .45}, .97), "vui": ({"gia_bao": .45, "quang_huy": .4, "thanh_phong": .15}, 1.06)}}
-TELLERS = {"ngoc_huyen", "adam", "adam_goc"}  # giọng kể chuyện: đọc liền cả câu dù phụ đề chẻ nhỏ, hết câu thì lấy hơi
+TELLERS = {"ngoc_huyen", "adam"}  # giọng kể chuyện: đọc liền cả câu dù phụ đề chẻ nhỏ, hết câu thì lấy hơi; giọng ElevenLabs cũng vậy
+OLD = {"adam_goc": "el_pNInz6obpgDQGcFmaJgB"}  # tên cũ trong app → tên bây giờ
 # on: có thuyết minh; speed: tốc độ đọc; volume: độ to giọng đọc; original: tiếng gốc còn bao nhiêu phần trong lúc đọc; subs: vẫn hiện phụ đề
 DEFAULT_VOICE = {"on": False, "name": "ngoc_huyen", "speed": 1.1, "volume": 1.0, "original": .2, "subs": True}
 # Nhạc nền có sẵn: (tên, không khí). Tác giả và giấy phép ghi trong app/nhac/NGUON.md.
@@ -63,7 +64,7 @@ DEFAULT_MUSIC = {"on": False, "track": "dem_khuya", "volume": .2, "source": 1.0}
 DEFAULT_CANVAS = {"on": False, "text": "", "font": "montserrat", "size": 8.0, "color": "#ffe600", "accent": "#ffffff", "edge": "#000000", "box": "none", "pos": 85.0,
                   "back": "blur", "zoom": 100.0, "y": None, "cut_top": 0.0, "cut_bottom": 0.0, "subs": "in"}
 # auto_render: dịch xong thì xuất luôn; style, voice, music, canvas: kiểu chữ, thuyết minh, nhạc nền và khung tiêu đề mặc định cho video mới
-DEFAULTS = {"provider": "claude_code", "providers": {}, "asr_model": "large-v3-turbo", "auto_render": False, "style": {}, "voice": {}, "music": {}, "canvas": {}, "eleven_key": ""}
+DEFAULTS = {"provider": "claude_code", "providers": {}, "asr_model": "large-v3-turbo", "auto_render": False, "style": {}, "voice": {}, "music": {}, "canvas": {}, "eleven_key": "", "eleven_voices": []}
 
 _lock = threading.Lock()
 
@@ -91,7 +92,7 @@ def _write(s: dict) -> None:
 
 
 def update(patch: dict) -> dict:
-    """patch: {provider?, asr_model?, auto_render?, style?, voice?, music?, canvas?, eleven_key?, api_key?, model?, base_url?, clear_key?}; key/model/url gắn với provider."""
+    """patch: {provider?, asr_model?, auto_render?, style?, voice?, music?, canvas?, eleven_key?, eleven_voices?, api_key?, model?, base_url?, clear_key?}; key/model/url gắn với provider."""
     with _lock:
         s = load()
         s["providers"] = {k: dict(v) for k, v in s["providers"].items()}
@@ -103,7 +104,7 @@ def update(patch: dict) -> dict:
             if patch["asr_model"] not in ASR_MODELS:
                 raise ValueError("Model nhận giọng nói không hợp lệ")
             s["asr_model"] = patch["asr_model"]
-        for k in ("auto_render", "style", "voice", "music", "canvas", "eleven_key"):
+        for k in ("auto_render", "style", "voice", "music", "canvas", "eleven_key", "eleven_voices"):
             if patch.get(k) is not None:
                 s[k] = patch[k]
         p = s["providers"].setdefault(pid, {})
@@ -140,10 +141,16 @@ def llm_ready(llm: dict | None = None) -> bool:
     return bool(c["base_url"] and c["model"] and (c["api_key"] or c["id"] == "custom"))
 
 
+def lab(name: str) -> str:
+    """Mã giọng ở ElevenLabs của "el_<mã>"; rỗng nếu là giọng đọc trên máy."""
+    return name[3:] if re.fullmatch(r"el_[A-Za-z0-9]{8,64}", name) else ""
+
+
 def voice(saved: dict) -> dict:
     """Cài đặt thuyết minh đầy đủ. Giọng đã bỏ khỏi app thì đổi về giọng mặc định."""
     v = {**DEFAULT_VOICE, **saved}
-    return v if v["name"] in VOICES else {**v, "name": DEFAULT_VOICE["name"]}
+    v["name"] = OLD.get(v["name"], v["name"])
+    return v if v["name"] in VOICES or lab(v["name"]) else {**v, "name": DEFAULT_VOICE["name"]}
 
 
 def tune(tid: str) -> Path | None:
@@ -179,6 +186,6 @@ def public() -> dict:
                     "has_key": bool(key), "key_hint": _hint(key)})
     return {"provider": s["provider"], "asr_model": s["asr_model"], "asr_models": ASR_MODELS,
             "auto_render": bool(s["auto_render"]), "voice": voice(s["voice"]), "music": music(s["music"]), "canvas": canvas(s["canvas"]),
-            "voices": [{"id": k, "name": name, "sex": sex} for k, (name, sex) in VOICES.items()],
+            "voices": [{"id": k, "name": name, "sex": sex} for k, (name, sex) in VOICES.items()] + (s["eleven_voices"] if s["eleven_key"] else []),
             "eleven": {"has_key": bool(s["eleven_key"]), "key_hint": _hint(s["eleven_key"])},
             "providers": out, "claude_code": {**claude_code.status(), "models": claude_code.MODELS}, "ready": llm_ready(active_llm(s))}

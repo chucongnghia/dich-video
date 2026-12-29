@@ -46,7 +46,8 @@ Phần đọc chữ trên hình và phần thuyết minh chạy trên CPU bằng
   - Ngọc Huyền và Adam (`TELLERS`) đọc liền cả câu dù phụ đề chẻ nhỏ, hết câu thì lấy hơi. LLM dùng để dịch sẽ đọc trước lời thuyết minh
     để chỉ ra dòng nào còn nói tiếp và chọn sắc thái cho Adam (`app/mood.py`), mỗi 150 dòng một lượt hỏi ngắn; không có LLM thì dựa vào dấu câu.
 - Đọc xong, app đo độ dài thật của từng câu rồi xếp lại nhịp cho khớp hình. Chỗ nào lời quá dày thì thẻ Thuyết minh liệt kê những câu nên viết ngắn lại.
-- Muốn đúng giọng Adam của ElevenLabs thì nhập API key của họ trong Cài đặt, thẻ Thuyết minh sẽ có thêm giọng "Adam ElevenLabs" (`app/eleven.py`).
+- Có tài khoản ElevenLabs thì nhập API key trong Cài đặt (quyền Text to Speech và Voices Read), thẻ Thuyết minh sẽ có thêm mọi giọng trong tài khoản đó (`app/eleven.py`).
+  Giọng ở Voice Library phải được thêm vào My Voices trước.
   Lời thuyết minh được gửi tới ElevenLabs và tính ký tự vào gói của bạn; gói miễn phí không cho dùng để kinh doanh.
 - Trang web hay đổi nên khi link bỗng không tải được, hãy cập nhật: `.venv/bin/pip install -U "yt-dlp[default]"`.
 - Douyin đòi cookie trình duyệt: nạp file cookies.txt trong Cài đặt (lưu ở `data/cookies.txt`, đừng chia sẻ).

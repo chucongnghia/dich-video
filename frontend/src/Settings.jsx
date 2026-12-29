@@ -85,8 +85,8 @@ export default function Settings({ settings, onChange, onClose }) {
           </select>
         </Field>
         <details className="rounded-xl border border-ink-700 p-4 text-sm" open={lab.has_key}>
-          <summary className="font-medium">Giọng Adam gốc của ElevenLabs <span className="font-normal text-mute">({lab.has_key ? "đã có key" : "không bắt buộc"})</span></summary>
-          <p className="mt-3 text-mute">App có sẵn giọng Adam riêng, đọc miễn phí ngay trên máy. Muốn đúng giọng Adam của ElevenLabs thì nhập API key của bạn: lời thuyết minh sẽ được gửi tới ElevenLabs và tính vào gói của bạn. Gói miễn phí của họ không cho dùng để kinh doanh.</p>
+          <summary className="font-medium">Giọng đọc của ElevenLabs <span className="font-normal text-mute">({lab.has_key ? "đã có key" : "không bắt buộc"})</span></summary>
+          <p className="mt-3 text-mute">App có sẵn bốn giọng đọc miễn phí ngay trên máy. Nhập API key thì thẻ Thuyết minh có thêm mọi giọng trong tài khoản ElevenLabs của bạn: lời thuyết minh sẽ được gửi tới ElevenLabs và tính vào gói của bạn. Key cần quyền Text to Speech và Voices (Read). Gói miễn phí của họ không cho dùng để kinh doanh.</p>
           <input className="field mt-3 font-mono" type="password" aria-label="API key ElevenLabs" autoComplete="off" spellCheck={false} value={voiceKey} onChange={(e) => setVoiceKey(e.target.value)}
             placeholder={lab.has_key ? `Đã lưu ${lab.key_hint}, để trống nếu không đổi` : "Dán API key vào đây rồi bấm Lưu"} />
           <div className="mt-2 flex gap-4 text-xs">

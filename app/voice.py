@@ -21,7 +21,7 @@ NEAR = 1.5  # giây: hai dòng cách nhau xa hơn thì không coi là nói liề
 BREATH = .55  # giây, ở tốc độ 1: giọng kể đọc cả câu trọn nên hết câu phải kịp lấy hơi, không thì nghe dính vào nhau
 TOP = 1.8  # đọc nhanh hơn mức này thì bắt đầu khó nghe
 RUSH = 1.5  # từ mức này là nghe đã vội, trang sửa cũng báo từ đây
-SIZE = {"ngoc_huyen": (1.11, .6), "adam": (1.01, .18), "adam_goc": (1, 0)}  # đọc một câu mất (a × natural - b) / speed giây; khớp từ hàng trăm lần đọc của mỗi giọng
+SIZE = {"ngoc_huyen": (1.11, .6), "adam": (1.01, .18)}  # đọc một câu mất (a × natural - b) / speed giây; khớp từ hàng trăm lần đọc của mỗi giọng
 
 
 # ---------- câu để đọc ----------
@@ -60,7 +60,7 @@ def script(p: dict) -> tuple[list[dict], float]:
         if not text or (rows and rows[-1]["text"] == text and s["start"] - rows[-1]["end"] < 1):  # một câu bị tách làm hai dòng giống nhau
             continue
         rows.append({"id": s["id"], "start": round(s["start"], 3), "end": round(s["end"], 3), "text": text})
-    if p["voice"]["name"] in config.TELLERS:
+    if teller(p["voice"]["name"]):
         rows = join(rows, lambda a, b: b["text"][0].islower() and a["text"][-1] not in ".!?…")
     for r, nxt in zip(rows, [*rows[1:], None]):
         if r["text"][-1] not in ".!?…,;:":
@@ -100,6 +100,10 @@ def plan(folder: Path) -> dict:
     return _read(folder / "voice" / "plan.json")
 
 
+def teller(name: str) -> bool:
+    return name in config.TELLERS or bool(config.lab(name))
+
+
 def recipe(name: str) -> tuple[str, dict, float]:
     """(tên để tính mã, pha từ những giọng nào, cao lên mấy lần)."""
     if name in config.SOFT:
@@ -123,6 +127,8 @@ def ready(p: dict, folder: Path) -> bool:
 
 def _size(speed: float, name: str) -> tuple[float, float]:
     """(a, b): đọc ở tốc độ speed thì tiếng thật, sau khi bỏ lặng hai đầu, dài a × natural - b giây."""
+    if config.lab(name):  # natural là độ dài thật của file đã đọc
+        return 1 / speed, 0
     if name in SIZE:
         a, b = SIZE[name]
         return a / speed, b / speed
@@ -270,20 +276,20 @@ def _refit(rows: list[dict], total: float, base: float, name: str, home: Path, s
 def make(p: dict, folder: Path, worker: Callable, rep: Callable, stop) -> None:
     """Đọc những câu mới hoặc vừa sửa rồi ghép lại. worker(module, tham số, báo tiến độ, stop) chạy tiến trình con."""
     home, name = folder / "voice", p["voice"]["name"]
-    (key, mix, up), shades, remote = recipe(name), config.MOODS.get(name), name == eleven.NAME
+    (key, mix, up), shades, remote = recipe(name), config.MOODS.get(name), config.lab(name)
     home.mkdir(exist_ok=True)
     rows, total = script(p)
     stamp, natural = _stamp(p, rows, total), _read(home / "length.json")
-    if name in config.TELLERS and not remote:
+    if teller(name) and not remote:
         rows = direct(rows, _advice(rows, home, rep, stop), bool(shades))
     for r in rows:
         r["mix"], r["tempo"] = shades[r["mood"]] if shades else (mix, 1)
         r["who"] = key + r.get("mood", "")
         r["tag"] = _hash(r["text"], r["who"])
-        r["breath"] = BREATH if name in config.TELLERS and r["text"][-1] in ".!?…" else 0
+        r["breath"] = BREATH if teller(name) and r["text"][-1] in ".!?…" else 0
     new = {r["tag"]: {"key": r["tag"], "text": r["text"], "voice": r["mix"]} for r in rows if r["tag"] not in natural}
     if remote:
-        natural |= eleven.fetch(rows, natural, home, rep, stop)
+        natural |= eleven.fetch(remote, rows, natural, home, rep, stop)
     elif new or not tts_worker.model_dir(config.MODELS).exists():  # chưa có model thì để một tiến trình tải trước
         _write(home / "todo.json", list(new.values()))
         worker("app.tts_worker", ["length", str(home / "todo.json"), str(home / "out.json"), str(config.MODELS)], rep, stop)

@@ -138,7 +138,7 @@ class Voice(BaseModel):
     @field_validator("name")
     @classmethod
     def known(cls, v: str) -> str:
-        if v not in config.VOICES:
+        if v not in config.VOICES and not config.lab(v):
             raise ValueError("Không có giọng đọc này")
         return v
 
@@ -578,8 +578,52 @@ def put_eleven(body: KeyIn):
         note = eleven.account(key) if key else ""
     except eleven.ElevenError as e:
         raise HTTPException(400, str(e))
-    config.update({"eleven_key": key})
+    found = []
+    if key:
+        try:
+            found = eleven.voices(key)
+            note += f" Tìm thấy {len(found)} giọng."
+        except eleven.ElevenError as e:  # key vẫn đúng, chỉ là chưa xem được danh sách
+            note += f" Chưa lấy được danh sách giọng: {NEED_VOICES if e.code == 403 else e}"
+    config.update({"eleven_key": key, "eleven_voices": found})
     return {**get_settings(), "note": note}
+
+
+NEED_VOICES = "key này cần thêm quyền Voices (Read) trong trang API key của ElevenLabs."
+
+
+@app.post("/api/eleven/voices")
+def reload_voices():
+    """Lấy lại danh sách giọng sau khi người dùng thêm bớt giọng ở ElevenLabs."""
+    key = config.load()["eleven_key"]
+    if not key:
+        raise HTTPException(400, eleven.NO_KEY)
+    try:
+        found = eleven.voices(key)
+    except eleven.ElevenError as e:
+        raise HTTPException(400, f"Chưa lấy được danh sách giọng: {NEED_VOICES}" if e.code == 403 else str(e))
+    config.update({"eleven_voices": found})
+    return get_settings()
+
+
+@app.post("/api/eleven/sample/{name}")
+def make_sample(name: str):
+    """Đọc thử một câu bằng giọng ElevenLabs, lần đầu tính ký tự vào gói của người dùng."""
+    if not config.lab(name):
+        raise HTTPException(404, "Không có giọng đọc này")
+    try:
+        eleven.sample(config.lab(name))
+    except eleven.ElevenError as e:
+        raise HTTPException(400, str(e))
+    return {"url": f"/api/eleven/sample/{name}"}
+
+
+@app.get("/api/eleven/sample/{name}")
+def get_sample(name: str):
+    f = config.DATA / "giong-thu" / f"{config.lab(name)}.mp3"
+    if not config.lab(name) or not f.exists():
+        raise HTTPException(404, "Chưa có bản nghe thử")
+    return FileResponse(f, media_type="audio/mpeg")
 
 
 @app.put("/api/cookies")

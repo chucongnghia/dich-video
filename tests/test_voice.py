@@ -1,5 +1,6 @@
 """Thuyết minh: chọn câu, xếp giờ, đọc lại đúng câu đã sửa, trộn tiếng, chuỗi việc."""
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -155,7 +156,7 @@ def test_only_changed_lines_are_read_again(worker, place):
 
 
 BASE = {"phuong_linh", "ngoc_huyen", "khanh_vy", "bao_kim", "quynh_nhu", "gia_bao", "quang_huy", "hoang_nam", "thanh_phong", "huu_dat"}  # các giọng có trong model
-LOCAL = [n for n in config.VOICES if n != eleven.NAME]
+LOCAL = list(config.VOICES)
 
 
 @pytest.mark.parametrize("name", LOCAL)
@@ -565,15 +566,22 @@ def lab(data, mp3, monkeypatch):
             ok(body)
 
         def do_GET(self):
+            if self.path.startswith("/v2/voices?"):
+                page = "next_page_token=p%262" in self.path
+                return self.go(lambda _: self.send(200, {"voices": s.pages[page], "has_more": not page, "next_page_token": None if page else "p&2"}))
             assert self.path == "/v1/user/subscription"
             self.go(lambda _: self.send(200, {"tier": "free", "character_count": 1200, "character_limit": 10000}))
 
         def do_POST(self):
-            assert self.path == f"/v1/text-to-speech/{eleven.VOICE}?output_format=mp3_44100_128"
-            self.go(lambda body: (s.said.append(body), self.send(200, mp3, "audio/mpeg")))
+            vid = re.fullmatch(r"/v1/text-to-speech/(\w+)\?output_format=mp3_44100_128", self.path)[1]
+            self.go(lambda body: (s.said.append({**body, "vid": vid}), self.send(200, mp3, "audio/mpeg")))
 
     s = ThreadingHTTPServer(("127.0.0.1", 0), H)
     s.said, s.fail = [], []
+    s.pages = [[{"voice_id": ADAM, "name": "Adam", "category": "premade", "labels": {"gender": "male", "age": "middle_aged", "language": "en"}},
+                {"voice_id": "../../etc", "name": "bậy"}],
+               [{"voice_id": HOA, "name": " Hoa  kể chuyện ", "category": "professional", "labels": {"gender": "female", "age": "young"}, "verified_languages": [{"language": "vi"}]},
+                {"voice_id": "x" * 20, "name": None, "labels": None, "verified_languages": None}]]
     threading.Thread(target=s.serve_forever, daemon=True).start()
     monkeypatch.setattr(eleven, "API", f"http://127.0.0.1:{s.server_port}")
     monkeypatch.setattr(media.Stop, "wait", lambda self, sec: time.sleep(.01) or self.is_set())  # khỏi đợi giữa hai lần thử
@@ -581,15 +589,18 @@ def lab(data, mp3, monkeypatch):
     s.shutdown()
 
 
+ADAM, HOA = "pNInz6obpgDQGcFmaJgB", "HoaKeChuyen123456789"
+
+
 def origin(n=4, **v):
-    return film([seg(i, i * 4, i * 4 + 3, vi=f"Đây là câu thứ {i}.") for i in range(1, n + 1)], duration=30., has_audio=False, name=eleven.NAME, **v)
+    return film([seg(i, i * 4, i * 4 + 3, vi=f"Đây là câu thứ {i}.") for i in range(1, n + 1)], duration=30., has_audio=False, **{"name": f"el_{HOA}", **v})
 
 
 def no_worker(*_):
     raise AssertionError("giọng này không đọc trên máy")
 
 
-def test_original_adam_is_paid_for_once(lab, place, worker):
+def test_lab_voice_is_paid_for_once(lab, place, worker):
     config.update({"eleven_key": GOOD})
     p = origin(speed=1.25)
     plan = make(p, place, no_worker)
@@ -608,7 +619,7 @@ def test_original_adam_is_paid_for_once(lab, place, worker):
     assert [b["text"] for b in lab.said[4:]] == ["Câu mới."] and len(list((place / "voice").glob("*.mp3"))) == 4
 
 
-def test_original_adam_retries_and_keeps_what_was_paid(lab, place):
+def test_lab_voice_retries_and_keeps_what_was_paid(lab, place):
     config.update({"eleven_key": GOOD})
     lab.fail = [(429, {"detail": {"type": "rate_limit_error", "code": "concurrent_limit_exceeded", "message": "x"}}), (500, b"oops")]
     assert len(make(origin(), place, no_worker)["lines"]) == 4 and len(lab.said) == 4
@@ -621,7 +632,7 @@ def test_original_adam_retries_and_keeps_what_was_paid(lab, place):
     assert sorted(b["text"] for b in lab.said) == sorted(s["vi"] for s in p["segments"])  # câu đã đọc xong trước khi hỏng thì không đọc lại
 
 
-def test_original_adam_needs_a_key(lab, place):
+def test_lab_voice_needs_a_key(lab, place):
     with pytest.raises(media.MediaError, match="cần API key"):
         make(origin(), place, no_worker)
     config.update({"eleven_key": "sai"})
@@ -636,12 +647,61 @@ def test_eleven_key_is_checked_saved_and_never_returned(client, lab):
     r = put("sk_sai_9999999999")
     assert r.status_code == 400 and "không đúng" in r.json()["detail"] and "sk_sai" not in r.text and not config.load()["eleven_key"]
     r = put(f" {GOOD} ")
-    assert r.json()["note"] == "Key dùng được: gói free, còn 8.800 ký tự." and r.json()["eleven"] == {"has_key": True, "key_hint": "…abcd"}
+    assert r.json()["note"] == "Key dùng được: gói free, còn 8.800 ký tự. Tìm thấy 3 giọng." and r.json()["eleven"] == {"has_key": True, "key_hint": "…abcd"}
     assert GOOD not in r.text + client.get("/api/settings").text and config.load()["eleven_key"] == GOOD and config.SETTINGS.stat().st_mode & 0o777 == 0o600
     assert client.put("/api/settings", json={"auto_render": True}).json()["eleven"]["has_key"]  # lưu cài đặt khác không làm mất key
-    lab.fail = [(401, {"detail": {"status": "missing_permissions", "message": "x"}})]
-    assert put(GOOD).json()["note"].startswith("Đã lưu key")
+    shut = (401, {"detail": {"status": "missing_permissions", "message": "x"}})
+    lab.fail = [shut, shut]
+    r = put(GOOD).json()
+    assert r["note"].startswith("Đã lưu key") and "Voices (Read)" in r["note"] and r["eleven"]["has_key"] and not any(v.get("lab") for v in r["voices"])
     assert put("").json()["eleven"]["has_key"] is False and config.load()["eleven_key"] == ""
+
+
+def test_every_voice_of_the_account_can_be_chosen(client, lab):
+    r = client.put("/api/eleven", json={"key": GOOD}).json()
+    assert [v for v in r["voices"] if v.get("lab")] == [
+        {"id": f"el_{HOA}", "name": "Hoa kể chuyện", "sex": "nữ, trẻ, tiếng Việt, chuyên nghiệp", "lab": True},
+        {"id": f"el_{ADAM}", "name": "Adam", "sex": "nam, trung niên, mặc định", "lab": True},
+        {"id": "el_" + "x" * 20, "name": "Không tên", "sex": "", "lab": True}]
+    pick = lambda name: client.put("/api/settings", json={"voice": {**config.DEFAULT_VOICE, "name": name}})  # noqa: E731
+    assert pick(f"el_{HOA}").json()["voice"]["name"] == f"el_{HOA}"
+    assert [pick(x).status_code for x in ("el_../../../etc/x", "el_", "khong_co")] == [422] * 3
+    lab.pages = [[], lab.pages[1][:1]]
+    assert len([v for v in client.post("/api/eleven/voices").json()["voices"] if v.get("lab")]) == 1
+    lab.fail = [(401, {"detail": {"status": "missing_permissions", "message": "x"}})]
+    r = client.post("/api/eleven/voices")
+    assert r.status_code == 400 and "Voices (Read)" in r.json()["detail"] and len(config.load()["eleven_voices"]) == 1  # hỏng thì giữ danh sách cũ
+    assert not any(v.get("lab") for v in client.put("/api/eleven", json={"key": ""}).json()["voices"])
+    assert client.post("/api/eleven/voices").status_code == 400
+
+
+def test_a_lab_voice_is_sampled_once(client, lab, mp3):
+    url = f"/api/eleven/sample/el_{HOA}"
+    assert client.post(url).status_code == 400 and client.get(url).status_code == 404  # chưa có key
+    config.update({"eleven_key": GOOD})
+    assert client.post(url).json() == {"url": url} and client.post(url).status_code == 200
+    assert [(b["vid"], b["text"]) for b in lab.said] == [(HOA, eleven.HELLO)] and client.get(url).content == mp3
+    assert client.post("/api/eleven/sample/adam").status_code == 404 and client.get("/api/eleven/sample/adam").status_code == 404
+    lab.fail = [(402, {"detail": {"code": "paid_plan_required", "message": "Free users cannot use library voices"}})]
+    r = client.post(f"/api/eleven/sample/el_{ADAM}")
+    assert r.status_code == 400 and "không dùng được giọng này" in r.json()["detail"] and client.get(f"/api/eleven/sample/el_{ADAM}").status_code == 404
+
+
+def test_each_lab_voice_reads_for_itself(lab, place):
+    config.update({"eleven_key": GOOD})
+    p = origin()
+    make(p, place, no_worker)
+    other = {**p, "voice": {**p["voice"], "name": f"el_{ADAM}"}}
+    assert not voice.ready(other, place)
+    make(other, place, no_worker)
+    assert [b["vid"] for b in lab.said] == [HOA] * 4 + [ADAM] * 4 and voice.ready(other, place)
+    lab.fail = [(400, {"detail": {"status": "voice_not_found", "message": "x"}})] * 2
+    with pytest.raises(media.MediaError, match="không còn giọng này"):
+        make(origin(5), place, no_worker)
+
+
+def test_the_old_adam_choice_still_works():
+    assert config.voice({"on": True, "name": "adam_goc"})["name"] == f"el_{ADAM}" and config.voice({"name": "el_/x"})["name"] == "ngoc_huyen"
 
 
 # ---------- bộ đọc thật ----------
