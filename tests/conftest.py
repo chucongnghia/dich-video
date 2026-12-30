@@ -5,7 +5,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
 
-from app import claude_code, config, db, jobs, main
+from app import chatgpt, claude_code, config, db, jobs, main
 from tests import mock_llm
 
 
@@ -18,6 +18,8 @@ def data(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SETTINGS", d / "settings.json")
     monkeypatch.setattr(claude_code, "_bin", lambda: None)  # không gọi Claude thật khi kiểm thử
     monkeypatch.setattr(claude_code, "_cache", None)
+    monkeypatch.setattr(chatgpt, "_bin", lambda: None)
+    monkeypatch.setattr(chatgpt, "_cache", None)
     db.init()
     return d
 

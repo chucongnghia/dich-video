@@ -22,7 +22,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import canvas, claude_code, config, db, eleven, fetch, jobs, llm, media, music, render, title, voice
+from . import canvas, chatgpt, claude_code, config, db, eleven, fetch, jobs, llm, media, music, render, title, voice
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -34,7 +34,7 @@ async def lifespan(_: FastAPI):
     db.init()
     jobs.run_worker()
     # Kiểm tra trước ở nền để lần mở trang đầu tiên không phải đợi.
-    for check in (media.has_nvenc, claude_code.status):
+    for check in (media.has_nvenc, claude_code.status, chatgpt.status):
         threading.Thread(target=check, daemon=True).start()
     yield
 
@@ -558,6 +558,7 @@ def remove_tune(tid: str):
 def get_settings(refresh: bool = False):
     if refresh:
         claude_code.status(refresh=True)
+        chatgpt.status(refresh=True)
     return {**config.public(), "tunes": music.listing(), "gpu": media.has_nvenc(), "cookie_sites": fetch.cookie_sites()}
 
 
@@ -658,8 +659,8 @@ def models():
 def test_llm():
     cfg = config.active_llm()
     if not config.llm_ready(cfg):
-        raise HTTPException(400, "Claude Code trên máy chưa đăng nhập gói tháng" if cfg["kind"] == "claude_code"
-                            else "Cần nhập API key và chọn model trước")
+        raise HTTPException(400, {"claude_code": "Claude Code trên máy chưa đăng nhập gói tháng", "chatgpt": "Codex trên máy chưa đăng nhập bằng tài khoản ChatGPT"}
+                            .get(cfg["kind"], "Cần nhập API key và chọn model trước"))
     from . import translate as tr
     out: dict = {}
     try:

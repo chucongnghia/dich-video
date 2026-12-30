@@ -52,9 +52,42 @@ def status(refresh: bool = False) -> dict:
         return out
 
 
+def kill(p: subprocess.Popen) -> None:
+    """Dừng lệnh cùng mọi tiến trình con của nó."""
+    if p.poll() is None:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.wait()
+
+
+def run(cmd: list[str], data: str | None, cwd: str, env: dict, cancel: threading.Event | None, name: str) -> tuple[int, str, str]:
+    """Chạy một lệnh, đưa data vào và đợi xong: (mã thoát, chữ in ra, chữ báo lỗi). Hủy được giữa chừng."""
+    from .llm import LLMError
+    from .media import Cancelled
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         encoding="utf-8", errors="replace", cwd=cwd, env=env, start_new_session=True)
+    end = time.monotonic() + TIMEOUT
+    try:
+        while True:
+            try:
+                out, err = p.communicate(data, timeout=.3)
+                return p.returncode, out, err
+            except subprocess.TimeoutExpired:
+                data = None  # đã đưa vào ở lần gọi đầu
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                if time.monotonic() > end:
+                    raise LLMError(f"{name} không phản hồi sau {TIMEOUT // 60} phút")
+    finally:
+        if p.poll() is None:
+            kill(p)
+            p.communicate()
+
+
 def ask(model: str, system: str, user: str, schema: dict, cancel: threading.Event | None = None) -> dict:
     from .llm import BadOutput, LLMError
-    from .media import Cancelled
     exe = _bin()
     if not exe:
         raise LLMError("Máy chưa cài Claude Code")
@@ -62,40 +95,20 @@ def ask(model: str, system: str, user: str, schema: dict, cancel: threading.Even
     cmd = [exe, "-p", "--model", model, "--effort", "low", "--output-format", "json", "--json-schema", json.dumps(schema),
            "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--safe-mode", "--no-session-persistence"]
     with tempfile.TemporaryDirectory(prefix="dichvideo-") as cwd:
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             encoding="utf-8", errors="replace", cwd=cwd, env=_env(), start_new_session=True)
-        end, data = time.monotonic() + TIMEOUT, user
-        try:
-            while True:
-                try:
-                    out, err = p.communicate(data, timeout=.3)
-                    break
-                except subprocess.TimeoutExpired:
-                    data = None  # đã đưa vào ở lần gọi đầu
-                    if cancel is not None and cancel.is_set():
-                        raise Cancelled()
-                    if time.monotonic() > end:
-                        raise LLMError("Claude Code không phản hồi sau 7 phút")
-        finally:
-            if p.poll() is None:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                p.communicate()
+        code, out, err = run(cmd, user, cwd, _env(), cancel, "Claude Code")
     try:
         d = json.loads(out)
     except ValueError:
         d = None
     if not isinstance(d, dict):
-        raise LLMError("Claude Code lỗi: " + (" ".join((err or out or "").split())[:240] or f"mã {p.returncode}"))
-    if d.get("is_error") or p.returncode:
+        raise LLMError("Claude Code lỗi: " + (" ".join((err or out or "").split())[:240] or f"mã {code}"))
+    if d.get("is_error") or code:
         msg = " ".join(str(d.get("result") or d.get("subtype") or "").split())[:240]
-        code = d.get("api_error_status")
-        if code == 401 or "/login" in msg:
+        http = d.get("api_error_status")
+        if http == 401 or "/login" in msg:
             status(refresh=True)
             raise LLMError("Claude Code cần đăng nhập lại: mở terminal, chạy “claude” rồi gõ /login")
-        if code == 429 or "limit" in msg.lower():
+        if http == 429 or "limit" in msg.lower():
             raise LLMError(f"Đã chạm giới hạn của gói Claude, hãy đợi tới lúc được làm mới hoặc chọn model nhẹ hơn. {msg}")
         if "max_structured_output_retries" in str(d.get("subtype")):
             raise BadOutput("Claude trả lời sai định dạng")

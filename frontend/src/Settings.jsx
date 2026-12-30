@@ -3,6 +3,14 @@ import { Cookie, ExternalLink, KeyRound, RefreshCw, Trash2 } from "lucide-react"
 import { api } from "./api";
 import { Field, Modal, Spin, useToast } from "./ui";
 
+const Code = ({ children }) => <code className="rounded bg-ink-800 px-1.5 py-0.5 text-paper">{children}</code>;
+/** Dùng gói có sẵn của người dùng qua lệnh chính thức của hãng, không cần API key. */
+const PLANS = {
+  claude_code: { brand: "Claude", tool: "Claude Code", need: "gói tháng", how: <>Mở terminal, chạy <Code>claude</Code>, gõ <Code>/login</Code> và chọn tài khoản có gói tháng.</> },
+  chatgpt: { brand: "ChatGPT", tool: "Codex", need: "tài khoản ChatGPT", how: <>Codex là công cụ chính thức của OpenAI, gói Free và Go cũng dùng được. Mở terminal, chạy <Code>codex login</Code> rồi chọn đăng nhập bằng ChatGPT. Chưa cài thì chạy <Code>npm i -g @openai/codex</Code> trước.</> },
+};
+const MODEL_NOTES = { opus: "Opus: dịch hay nhất, tốn giới hạn nhất", sonnet: "Sonnet: cân bằng", haiku: "Haiku: nhẹ nhất, hợp video dài", auto: "Tự chọn theo gói của bạn (nên dùng)" };
+
 export default function Settings({ settings, onChange, onClose }) {
   const toast = useToast();
   const [pid, setPid] = useState(settings.provider);
@@ -15,7 +23,7 @@ export default function Settings({ settings, onChange, onClose }) {
   const [busy, setBusy] = useState("");
   const [result, setResult] = useState(null);
   const prov = settings.providers.find((x) => x.id === pid);
-  const custom = pid === "custom", plan = prov.kind === "claude_code", cc = settings.claude_code, lab = settings.eleven || {};
+  const custom = pid === "custom", plan = PLANS[prov.kind], cc = settings[prov.kind], lab = settings.eleven || {};
 
   useEffect(() => { setKey(""); setModels([]); setResult(null); setModel(prov.model); setUrl(prov.base_url); }, [pid]);
 
@@ -44,13 +52,18 @@ export default function Settings({ settings, onChange, onClose }) {
           <div className={`rounded-xl p-4 text-sm ${cc.logged_in ? "bg-ok/10" : "bg-logo/10"}`}>
             <div className="flex items-center gap-3">
               <span className={`size-2.5 shrink-0 rounded-full ${cc.logged_in ? "bg-ok" : "bg-logo"}`} />
-              <b className="flex-1 font-semibold">{cc.logged_in ? `Đã đăng nhập gói Claude ${cc.plan}` : cc.installed ? "Claude Code chưa đăng nhập gói tháng" : "Máy chưa cài Claude Code"}</b>
+              <b className="flex-1 font-semibold">{cc.logged_in ? `Đã đăng nhập gói ${plan.brand} ${cc.plan}` : cc.installed ? `${plan.tool} chưa đăng nhập ${plan.need}` : `Máy chưa cài ${plan.tool}`}</b>
               <button type="button" className="btn btn-soft h-8 px-3" disabled={!!busy} onClick={run("login", async () => onChange(await api.get("/api/settings?refresh=true")))}>{busy === "login" ? <Spin /> : <RefreshCw className="size-3.5" />} Kiểm tra lại</button>
             </div>
-            <p className="mt-2 text-mute">{cc.logged_in ? "App gọi Claude Code có sẵn trên máy này. Lượt dịch tính chung vào giới hạn sử dụng của gói." : <>Mở terminal, chạy <code className="rounded bg-ink-800 px-1.5 py-0.5 text-paper">claude</code>, gõ <code className="rounded bg-ink-800 px-1.5 py-0.5 text-paper">/login</code> và chọn tài khoản có gói tháng.</>}</p>
+            {cc.logged_in && cc.used != null && <div className="mt-3">
+              <div className="h-1.5 overflow-hidden rounded-full bg-ink-700"><div className={`h-full rounded-full ${cc.used >= 80 ? "bg-logo" : "bg-ok"}`} style={{ width: `${Math.min(100, cc.used)}%` }} /></div>
+              <p className="mt-1.5">Đã dùng {cc.used}% hạn mức{cc.resets && `, làm mới ngày ${new Date(cc.resets * 1000).toLocaleDateString("vi")}`}</p></div>}
+            <p className="mt-2 text-mute">{cc.logged_in ? `App gọi ${plan.tool} có sẵn trên máy này. Lượt dịch tính chung vào giới hạn sử dụng của gói.` : plan.how}</p>
           </div>
         )}
-        {plan && <Field label="Model dịch"><select className="field h-10" value={model} onChange={(e) => setModel(e.target.value)}>{cc.models.map((m) => <option key={m} value={m}>{{ opus: "Opus: dịch hay nhất, tốn giới hạn nhất", sonnet: "Sonnet: cân bằng", haiku: "Haiku: nhẹ nhất, hợp video dài" }[m] || m}</option>)}</select></Field>}
+        {plan && <Field label="Model dịch"><select className="field h-10" value={model} onChange={(e) => setModel(e.target.value)}>
+          {!cc.models.some((m) => m.id === model) && <option value={model}>{model} (gói này không còn)</option>}
+          {cc.models.map((m) => <option key={m.id} value={m.id}>{MODEL_NOTES[m.id] || m.name || m.id}</option>)}</select></Field>}
         {!plan && <div>
           <Field label={custom ? "API key (nếu máy chủ yêu cầu)" : "API key"} hint="Key chỉ lưu trong file cài đặt trên máy này và chỉ gửi tới nhà cung cấp bạn chọn.">
             <input className="field font-mono" type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)}

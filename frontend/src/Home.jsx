@@ -80,7 +80,7 @@ export default function Home({ settings, onSettings, openSettings }) {
           {settings.canvas && <label className="flex min-h-9 cursor-pointer items-center gap-3"><Switch label="Đặt vào khung dọc TikTok có tiêu đề" checked={settings.canvas.on} onChange={(on) => canvas({ on })} /> Đặt vào khung dọc TikTok, AI viết tiêu đề phía trên hình</label>}
           <label className="flex min-h-9 cursor-pointer items-center gap-3"><Switch label="Dịch xong thì xuất video luôn" checked={settings.auto_render} onChange={(v) => save({ auto_render: v })} /> Dịch xong thì xuất video luôn, không cần duyệt</label>
         </div>}
-        {settings && !settings.ready && <p className="mx-auto mt-4 max-w-md rounded-lg bg-logo/10 px-3 py-2 text-sm text-logo">Chưa có LLM để dịch: hãy đăng nhập gói Claude hoặc nhập API key. App vẫn nhận diện được phụ đề và logo.</p>}
+        {settings && !settings.ready && <p className="mx-auto mt-4 max-w-md rounded-lg bg-logo/10 px-3 py-2 text-sm text-logo">Chưa có LLM để dịch: hãy đăng nhập gói Claude hoặc ChatGPT, hoặc nhập API key. App vẫn nhận diện được phụ đề và logo.</p>}
         <input ref={input} type="file" accept="video/*,.mkv,.flv,.ts" multiple hidden onChange={(e) => { send([...e.target.files]); e.target.value = ""; }} />
       </div>
 

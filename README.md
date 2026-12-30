@@ -4,7 +4,8 @@
 
 1. **Cài đặt LLM**: mặc định dùng gói Claude tháng của bạn qua lệnh `claude` (Claude Code) đã đăng nhập trên máy, không cần key.
    Chưa đăng nhập thì chạy `claude`, gõ `/login`. Hoặc chọn nhà cung cấp khác rồi dán API key.
-   Cách này chỉ dành cho chính bạn dùng trên máy mình; nếu phát hành app cho người khác thì hãy dùng API key.
+   Có tài khoản ChatGPT (kể cả gói Free và Go) thì chọn nhà cung cấp ChatGPT: app gọi lệnh `codex` chính thức của OpenAI, đăng nhập bằng `codex login`.
+   Hai cách này chỉ dành cho chính bạn dùng trên máy mình; nếu phát hành app cho người khác thì hãy dùng API key.
 2. **Tải video lên** hoặc dán link (Bilibili, TikTok, YouTube, Weibo, Douyin...): app tự đọc phụ đề trên hình (OCR), nghe lời thoại (Whisper), tìm logo/watermark rồi dịch.
    Video kể chuyện bằng chữ đặt khắp hình cũng được: app đọc cả lời thoại, lời kể, bảng tên, tiêu đề, xóa chữ gốc rồi viết chữ Việt vào đúng chỗ đó, cùng màu.
    App tự nhận ra loại video này; nếu nhận nhầm thì vào thẻ Bối cảnh, mục "Nhận diện lại từ đầu", chọn "Đọc mọi chữ trên hình" hoặc "Chỉ đọc dải phụ đề".

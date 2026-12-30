@@ -7,7 +7,7 @@ import re
 import threading
 from pathlib import Path
 
-from . import claude_code
+from . import chatgpt, claude_code
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("DICHVIDEO_DATA", ROOT / "data")).resolve()
@@ -20,9 +20,12 @@ SETTINGS = DATA / "settings.json"
 
 # kind: "openai" = API tương thích OpenAI /chat/completions; "anthropic" = SDK của Anthropic.
 #       "claude_code" = gói Claude tháng, qua lệnh `claude` đã đăng nhập trên máy (không cần key).
+#       "chatgpt" = gói ChatGPT, qua lệnh `codex` đã đăng nhập trên máy (không cần key).
 PROVIDERS: dict[str, dict] = {
     "claude_code": {"name": "Claude gói tháng (không cần API key)", "kind": "claude_code", "base_url": "",
                     "key_url": "", "default_model": "opus"},
+    "chatgpt": {"name": "ChatGPT gói Free, Go, Plus... (không cần API key)", "kind": "chatgpt", "base_url": "",
+                "key_url": "", "default_model": chatgpt.AUTO},
     "deepseek": {"name": "DeepSeek", "kind": "openai", "base_url": "https://api.deepseek.com/v1",
                  "key_url": "https://platform.deepseek.com/api_keys"},
     "gemini": {"name": "Google Gemini", "kind": "openai",
@@ -30,7 +33,7 @@ PROVIDERS: dict[str, dict] = {
                "key_url": "https://aistudio.google.com/apikey"},
     "anthropic": {"name": "Claude API (trả theo lượng dùng)", "kind": "anthropic", "base_url": "https://api.anthropic.com",
                   "key_url": "https://platform.claude.com/settings/keys"},
-    "openai": {"name": "OpenAI", "kind": "openai", "base_url": "https://api.openai.com/v1",
+    "openai": {"name": "OpenAI API (trả theo lượng dùng)", "kind": "openai", "base_url": "https://api.openai.com/v1",
                "key_url": "https://platform.openai.com/api-keys"},
     "openrouter": {"name": "OpenRouter", "kind": "openai", "base_url": "https://openrouter.ai/api/v1",
                    "key_url": "https://openrouter.ai/settings/keys"},
@@ -138,6 +141,8 @@ def llm_ready(llm: dict | None = None) -> bool:
     c = llm or active_llm()
     if c["kind"] == "claude_code":
         return bool(c["model"]) and claude_code.status()["logged_in"]
+    if c["kind"] == "chatgpt":
+        return bool(c["model"]) and chatgpt.status()["logged_in"]
     return bool(c["base_url"] and c["model"] and (c["api_key"] or c["id"] == "custom"))
 
 
@@ -188,4 +193,4 @@ def public() -> dict:
             "auto_render": bool(s["auto_render"]), "voice": voice(s["voice"]), "music": music(s["music"]), "canvas": canvas(s["canvas"]),
             "voices": [{"id": k, "name": name, "sex": sex} for k, (name, sex) in VOICES.items()] + (s["eleven_voices"] if s["eleven_key"] else []),
             "eleven": {"has_key": bool(s["eleven_key"]), "key_hint": _hint(s["eleven_key"])},
-            "providers": out, "claude_code": {**claude_code.status(), "models": claude_code.MODELS}, "ready": llm_ready(active_llm(s))}
+            "providers": out, "claude_code": {**claude_code.status(), "models": [{"id": m, "name": ""} for m in claude_code.MODELS]}, "chatgpt": chatgpt.status(), "ready": llm_ready(active_llm(s))}

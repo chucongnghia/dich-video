@@ -9,7 +9,7 @@ import time
 import anthropic
 import httpx
 
-from . import claude_code
+from . import chatgpt, claude_code
 from .media import Cancelled
 
 
@@ -147,6 +147,8 @@ def ask_json(cfg: dict, system: str, user: str, schema: dict, cancel: threading.
         raise Cancelled()
     if cfg["kind"] == "claude_code":
         return claude_code.ask(cfg["model"], system, user, schema, cancel)
+    if cfg["kind"] == "chatgpt":
+        return chatgpt.ask(cfg["model"], system, user, schema, cancel)
     text = _anthropic(cfg, system, user, schema, cancel) if cfg["kind"] == "anthropic" else _openai(cfg, system, user, cancel)
     return parse_json(text)
 
@@ -154,6 +156,8 @@ def ask_json(cfg: dict, system: str, user: str, schema: dict, cancel: threading.
 def list_models(cfg: dict) -> list[str]:
     if cfg["kind"] == "claude_code":
         return claude_code.MODELS
+    if cfg["kind"] == "chatgpt":
+        return [m["id"] for m in chatgpt.status()["models"]]
     if cfg["kind"] == "anthropic":
         try:
             return [m.id for m in anthropic.Anthropic(api_key=cfg["api_key"], base_url=cfg["base_url"], timeout=20).models.list()]

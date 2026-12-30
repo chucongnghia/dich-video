@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from app import claude_code, config, db, fetch, jobs, llm, media, render, translate
+from app import chatgpt, claude_code, config, db, fetch, jobs, llm, media, render, translate
 from tests.conftest import seg
 
 KEY = "test-key-123456"
@@ -142,6 +142,69 @@ def test_claude_plan(client, tmp_path, monkeypatch):
     with pytest.raises(media.Cancelled):
         llm.ask_json(c, "s", "câu hỏi", {}, ev)
     assert time.time() - t < 4
+
+
+def fake_codex(tmp_path, monkeypatch, events=(), rc=0, sleep=0, kind="chatgpt"):
+    f = tmp_path / "codex"
+    f.write_text(f"""#!/usr/bin/env python3
+import json, os, sys, time
+assert not [k for k in os.environ if k.startswith("OPENAI_") or k == "CODEX_API_KEY"]
+if sys.argv[1] == "app-server":
+    says = {{"account/read": {{"account": {{"type": {kind!r}, "email": "bi-mat@x.vn", "planType": "go"}}}},
+            "account/rateLimits/read": {{"rateLimits": {{"primary": {{"usedPercent": 12, "resetsAt": 5}}, "secondary": {{"usedPercent": 40, "resetsAt": 9}}}}}},
+            "model/list": {{"data": [{{"model": "gpt-x", "displayName": "GPT-X"}}, {{"model": "an", "hidden": True}}]}}}}
+    for line in sys.stdin:
+        d = json.loads(line)
+        if d["method"] in says: print(json.dumps({{"method": "lung-tung"}})); print(json.dumps({{"id": d["id"], "result": says[d["method"]]}}), flush=True)
+    sys.exit()
+time.sleep({sleep})
+a = sys.argv
+opt = lambda k: a[a.index(k) + 1]
+assert opt("-s") == "read-only" and "features.shell_tool=false" in a and "--ignore-user-config" in a and "--ephemeral" in a and a[-1] == "-"
+rules = next(x for x in a if x.startswith("model_instructions_file=")).split("=", 1)[1]
+assert open(json.loads(rules)).read() == "luật" and json.load(open(opt("--output-schema"))) == {{"type": "object"}} and "câu hỏi" in sys.stdin.read()
+assert not os.listdir(opt("-C")) and ("-m" in a) == ("gpt-x" in a)
+for e in json.loads({json.dumps(json.dumps(list(events)))}): print(json.dumps(e))
+sys.exit({rc})
+""")
+    f.chmod(0o755)
+    monkeypatch.setattr(chatgpt, "_bin", lambda: str(f))
+    monkeypatch.setattr(chatgpt, "_cache", None)
+    monkeypatch.setenv("OPENAI_API_KEY", "khong-duoc-dung")
+    monkeypatch.setenv("CODEX_API_KEY", "khong-duoc-dung")
+
+
+def test_chatgpt_plan(client, tmp_path, monkeypatch):
+    say = lambda text: [{"type": "item.completed", "item": {"type": "error", "message": "nhắc nhở"}},  # noqa: E731
+                        {"type": "item.completed", "item": {"type": "agent_message", "text": text}}, {"type": "turn.completed"}]
+    ask = lambda model="auto", ev=None: llm.ask_json({**config.active_llm(), "model": model}, "luật", "câu hỏi", {"type": "object"}, ev)  # noqa: E731
+    r = client.put("/api/settings", json={"provider": "chatgpt"}).json()
+    assert not r["ready"] and not r["chatgpt"]["installed"]
+    fake_codex(tmp_path, monkeypatch, say('{"items": []}'))
+    r = client.get("/api/settings?refresh=true")
+    assert r.json()["ready"] and "bi-mat" not in r.text and r.json()["chatgpt"] == {
+        "installed": True, "logged_in": True, "plan": "Go", "used": 40, "resets": 9, "models": [{"id": "auto", "name": ""}, {"id": "gpt-x", "name": "GPT-X"}]}
+    assert ask() == {"items": []} and ask("gpt-x") == {"items": []}
+    for why, seen in (("You've hit your usage limit.", "giới hạn của gói ChatGPT"), ("401 Unauthorized", "đăng nhập lại"), ("model gone", "Codex báo lỗi: model gone")):
+        fake_codex(tmp_path, monkeypatch, [{"type": "turn.failed", "error": {"message": why}}], rc=1)
+        with pytest.raises(llm.LLMError, match=seen):
+            ask()
+    fake_codex(tmp_path, monkeypatch, [{"type": "turn.completed"}])
+    with pytest.raises(llm.BadOutput):
+        ask()
+    fake_codex(tmp_path, monkeypatch, sleep=30)
+    ev, t = threading.Event(), time.time()
+    threading.Timer(.5, ev.set).start()
+    with pytest.raises(media.Cancelled):
+        ask(ev=ev)
+    assert time.time() - t < 4
+
+
+def test_codex_with_an_api_key_is_never_used(client, tmp_path, monkeypatch):
+    fake_codex(tmp_path, monkeypatch, kind="apiKey")
+    assert not client.put("/api/settings", json={"provider": "chatgpt"}).json()["ready"]
+    with pytest.raises(llm.LLMError, match="codex login"):
+        llm.ask_json(config.active_llm(), "luật", "câu hỏi", {"type": "object"})
 
 
 # ---------- hàng đợi ----------
